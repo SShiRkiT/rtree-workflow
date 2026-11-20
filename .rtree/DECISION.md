@@ -1,0 +1,12 @@
+# rtree-workflow 决策索引
+
+这里登记已经拍板的架构方向。查原因、约束和回退基线时打开对应 ADR；当前进度见 [STATE.md](<STATE.md>)。索引不超过 100 行。
+
+| 编号 | 状态 | 选定 | 放弃 |
+| --- | --- | --- | --- |
+| [ADR-0001](<.decisions-files/0001-git-client-zero-pollution-strategy.md>)：Git 客户主线隔离与工作流历史 | 已接受；分支名由 ADR-0004 修订 | 仅在独立 `rtree-workflow` 分支跟踪工作流元数据，启用 `pre-merge-commit` 与 `pre-push` 硬拦截，并核查远端保护。 | 将工作流元数据直接提交进 `main` 等客户主线；其余备选见 ADR。 |
+| [ADR-0002](<.decisions-files/0002-directory-naming-and-audience-split.md>)：目录收口与说明文档受众分离 | 已接受 | [README.md](<../README.md>) 面向客户，[OVERVIEW.md](<OVERVIEW.md>) 面向研发；[.state-files/](<.state-files/>) 与 [.decisions-files/](<.decisions-files/>) 成对命名，`file-repo.` 平铺根目录。 | 多个隐藏目录散落根目录；用 `.项目本体/` 包裹产品文件。 |
+| [ADR-0003](<.decisions-files/0003-layered-canvas-navigation-design.md>)：单页宽屏五分区画布 | 已废弃（Deprecated） | 单页宽屏 5 分区自由拖拽画布；仅用默认图层、顶部横幅和留白通道，移除多页与锁定背板造成的卡死、拖拽障碍。 | 专题页与点击跳转、锁定区域背板，以及密集紧凑单页。 |
+| [ADR-0004](<.decisions-files/0004-m02-mcp-hybrid-architecture.md>)：M02 混合初始化架构 | 已接受 | Python 确定性核心、本地 stdio MCP 与薄 Skill；六个原子工具，既有项目先确认提案再接管，按模板指纹安全升级。 | 纯 Skill、纯外部 CLI、单黑盒 MCP、DSH 专属插件优先。 |
+
+方向变更时新增 ADR；若替代已有方向，在此标注替代关系，并保留原决策以供追溯。基线只引用已核验的 Git 提交。
