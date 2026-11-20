@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "rtree-workflow": {
+      "command": "python",
+      "args": ["-m", "rtree_workflow", "mcp"],
+      "env": {
+        "PYTHONPATH": "/absolute/path/to/rtree-workflow/src"
+      }
+    }
+  }
+}

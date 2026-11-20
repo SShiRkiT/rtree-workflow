@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# 此钩子仅在 Git 准备自动生成合并提交时执行，不覆盖快进和手动合并提交。
+set -u
+
+reject() {
+    printf '拒绝合并：%s\n' "$1" >&2
+    exit 1
+}
+
+export GIT_NO_REPLACE_OBJECTS=1
+
+# 比对暂存改动；即使索引读取失败，也不放行。
+git diff --cached --quiet --no-ext-diff -- AGENTS.md .rtree
+case $? in
+    0) ;;
+    1) reject '暂存区含有 AGENTS.md 或 .rtree/ 的改动，请先移出这些路径。' ;;
+    *) reject '无法核对暂存区，请检查仓库与索引状态。' ;;
+esac
+
+branch_ref=$(git symbolic-ref --quiet HEAD) || exit 0
+case "$branch_ref" in
+    refs/heads/main|refs/heads/master|refs/heads/release*) ;;
+    *) exit 0 ;;
+esac
+branch=${branch_ref#refs/heads/}
+
+is_workflow_ref() {
+    case "$1" in
+        rtree-workflow|refs/heads/rtree-workflow|refs/remotes/*/rtree-workflow) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Git 在调用钩子时传入合并的 reflog action。MERGE_HEAD 在此时可能尚未落盘。
+read -r -a merge_args <<< "${GIT_REFLOG_ACTION:-}"
+if [[ ${merge_args[0]:-} == merge ]]; then
+    for source in "${merge_args[@]:1}"; do
+        if is_workflow_ref "$source"; then
+            reject "禁止将 rtree-workflow 分支合并到 ${branch}。"
+        fi
+
+        source_ref=$(git rev-parse --quiet --symbolic-full-name --verify \
+            --end-of-options "$source" 2>/dev/null) || continue
+        if is_workflow_ref "$source_ref"; then
+            reject "禁止将 rtree-workflow 分支合并到 ${branch}。"
+        fi
+    done
+fi
+
+# 若 Git 已记录合并来源，也按对象 ID 检查 rtree-workflow 分支尖端。
+merge_head=$(git rev-parse --git-path MERGE_HEAD) || reject '无法定位合并状态。'
+if [[ -f "$merge_head" ]]; then
+    workflow_tip=$(git rev-parse --quiet --verify 'refs/heads/rtree-workflow^{commit}') || exit 0
+    while IFS= read -r source_oid; do
+        if [[ "$source_oid" == "$workflow_tip" ]]; then
+            reject "禁止将 rtree-workflow 分支合并到 ${branch}。"
+        fi
+    done < "$merge_head"
+fi
+
+exit 0
