@@ -21,7 +21,7 @@ from .git_ops import (
     assert_git_root,
     current_branch,
     ensure_workflow_branch,
-    git_result,
+    find_ancestor_git_root,
     hook_digests,
     hooks_directory,
     init_main,
@@ -152,9 +152,14 @@ def _inspect(root: Path) -> _Result:
         meta = [(file.relative_to(root).as_posix(), sha256(file.read_bytes()))
                 for file in files_under(metadata, skip=(".scratch", ".git"))]
     manifest, state = _manifest(root)
-    git: _Result = {"branch": None, "head": None,
+    git: _Result = {
+        "branch": None,
+        "head": None,
         "workflow_branch_exists": False,
-                    "workflow_head": None, "hooks_sha256": {}}
+        "workflow_head": None,
+        "hooks_sha256": {},
+        "ancestor_root": None,
+    }
     if facts.state == "GitRepo":
         assert_git_root(root)
         workflow_head = ref_commit(root, WORKFLOW_REF)
@@ -166,6 +171,10 @@ def _inspect(root: Path) -> _Result:
             hooks_sha256=hook_digests(root),
             hooks_path=str(hooks_directory(root)),
         )
+    else:
+        ancestor_root = find_ancestor_git_root(root)
+        if ancestor_root is not None:
+            git["ancestor_root"] = str(ancestor_root)
     manifest_path = local_path(root, MANIFEST_PATH)
     metadata_hash = sha256(_json_bytes(meta)) if metadata.is_dir() else None
     canonical_hooks = {
@@ -275,6 +284,7 @@ def _proposal(root: Path, mode: Mode) -> _Result:
             create.append(f"{folder}/")
     hooks: list[str] = []
     git_init = "reuse"
+    ancestor_root = status["git"]["ancestor_root"]
     if status["state"] == "GitRepo":
         try:
             _, hook_changes = plan_hooks(root, {})
@@ -283,16 +293,25 @@ def _proposal(root: Path, mode: Mode) -> _Result:
             conflicts.append(str(exc))
         if status["git"]["head"] is None:
             warnings.append("已有仓库没有首提交，不创建或改写 Git 基线。")
+    elif ancestor_root is not None:
+        git_init = "blocked_nested_git"
+        warnings.append(
+            f"目标位于已有 Git 仓库（{ancestor_root}）内部，禁止嵌套建仓"
+            "（init_git=true 将被拒绝）；请更换到仓库外目录，"
+            "或使用 init_git=false 跳过建仓。"
+        )
     else:
-        git_init = ("empty_main" if status["state"] == "Empty"
-                    else "empty_main_after_confirmation")
+        git_init = (
+            "empty_main" if status["state"] == "Empty"
+            else "empty_main_after_confirmation"
+        )
         hooks = list(HOOK_NAMES)
+        if status["state"] == "LocalCodeNoGit":
+            warnings.append("新建 Git 仓库需明确确认，不会暂存现有业务文件。")
     if status["is_spec_repository"]:
         conflicts.append("目标是规范母库；不执行客户项目初始化或接管。")
     if any(rule["tracked"] for rule in status["rules"]):
         warnings.append("检测到已追踪规则；不会移出索引或重写客户分支历史。")
-    if status["state"] == "LocalCodeNoGit":
-        warnings.append("新建 Git 仓库需明确确认，不会暂存现有业务文件。")
     if mode == "non_invasive" and unmanaged:
         warnings.append("非侵入模式保留原有规则，不迁移或改写它们。")
     return {"ok": not conflicts, "path": str(root), "mode": mode,

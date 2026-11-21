@@ -48,13 +48,26 @@ _TOOLS = {
     ),
     "rtree_apply": Tool(
         engine.rtree_apply,
-        "应用提案；存量规则需确认。 / Apply a plan; confirm existing rules first.",
+        (
+            "应用提案；存量规则需确认。建议先调用 rtree_plan，"
+            "原样传入其 fingerprint，不要传空白或占位字符串。 / "
+            "Apply a plan; confirm existing rules first. Call rtree_plan "
+            "first and pass its exact fingerprint, not a blank or placeholder."
+        ),
         {
             "path": _PATH,
             "mode": _MODE,
             "init_git": {"type": "boolean", "default": True},
             "confirmed": {"type": "boolean", "default": False},
-            "expected_fingerprint": {"type": "string", "minLength": 1},
+            "expected_fingerprint": {
+                "type": "string",
+                "minLength": 1,
+                "description": (
+                    "可选。建议先调用 rtree_plan 获取真实 fingerprint 并原样传入，"
+                    "不要传空白或占位字符串。 / Optional. Pass the exact "
+                    "fingerprint from rtree_plan, not a blank or placeholder."
+                ),
+            },
         },
     ),
     "rtree_validate": Tool(
