@@ -85,9 +85,38 @@ def _identity_config(root: Path) -> list[str]:
     return []
 
 
+def _discover_git_dir(target: Path) -> Path | None:
+    result = git_result(target, "rev-parse", "--git-dir")
+    if result.returncode:
+        return None
+    git_dir = result.stdout.decode("utf-8", errors="replace").rstrip("\r\n")
+    return (target / git_dir).resolve()
+
+
+def find_ancestor_git_root(target: Path) -> Path | None:
+    """Find the enclosing worktree or Git directory without modifying it."""
+    if (target / ".git").exists():
+        return None
+    try:
+        git_dir = _discover_git_dir(target)
+    except WorkflowError as exc:
+        # Git-less inspection and --no-init-git must still work without Git.
+        if isinstance(exc.__cause__, FileNotFoundError):
+            return None
+        raise
+    if git_dir is None:
+        return None
+    result = git_result(target, "rev-parse", "--show-toplevel")
+    if result.returncode:
+        # Bare repositories and Git metadata directories have no worktree.
+        return git_dir
+    top = result.stdout.decode("utf-8", errors="replace").rstrip("\r\n")
+    return Path(top).resolve()
+
+
 def init_main(root: Path) -> str:
     """Create a Git repo whose initial main commit contains no files."""
-    if git_result(root, "rev-parse", "--git-dir").returncode == 0:
+    if _discover_git_dir(root) is not None:
         raise WorkflowError("目标位于已有 Git 仓库，拒绝嵌套建仓。")
     result = git_result(root, "init", "-b", "main", "--template=")
     if result.returncode:

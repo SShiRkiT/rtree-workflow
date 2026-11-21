@@ -21,7 +21,12 @@ from rtree_workflow import (  # noqa: E402
     rtree_validate,
 )
 from rtree_workflow import detector  # noqa: E402
-from rtree_workflow.models import HOOK_NAMES, RULE_FILES  # noqa: E402
+from rtree_workflow.models import (  # noqa: E402
+    HOOK_NAMES,
+    MANIFEST_PATH,
+    RULE_FILES,
+    ProjectState,
+)
 
 
 class EngineTests(unittest.TestCase):
@@ -60,13 +65,130 @@ class EngineTests(unittest.TestCase):
         self._git("config", "commit.gpgsign", "false")
         self._git("config", "core.hooksPath", ".git/hooks")
 
+    def _assert_nested_git_plan(self, target: Path, state: ProjectState) -> None:
+        status = rtree_inspect(target)
+        self.assertTrue(status["ok"], status)
+        self.assertEqual(status["state"], state)
+        self.assertEqual(status["git"]["ancestor_root"], str(self.root.resolve()))
+
+        plan = rtree_plan(target)
+        self.assertTrue(plan["ok"], plan)
+        self.assertEqual(plan["git_init"], "blocked_nested_git")
+        self.assertEqual(plan["install_hooks"], [])
+        self.assertEqual(plan["conflicts"], [])
+        warnings = "\n".join(plan["warnings"])
+        self.assertIn("禁止嵌套建仓", warnings)
+        self.assertIn(str(self.root.resolve()), warnings)
+        self.assertIn("init_git=true", warnings)
+        self.assertIn("init_git=false", warnings)
+        self.assertFalse((target / ".git").exists())
+        self.assertFalse((target / ".rtree").exists())
+
+    def test_inspect_and_plan_empty_child_of_git_repository(self) -> None:
+        self._init_existing()
+        child = self.root / "workspace" / "空目录"
+        child.mkdir(parents=True)
+        self._assert_nested_git_plan(child, "Empty")
+        self.assertEqual(list(child.iterdir()), [])
+
+    def test_inspect_and_plan_local_code_child_of_git_repository(self) -> None:
+        self._init_existing()
+        product = self._write("workspace/本地代码/product.txt", b"customer data")
+        self._assert_nested_git_plan(product.parent, "LocalCodeNoGit")
+        self.assertEqual(list(product.parent.iterdir()), [product])
+        self.assertEqual(product.read_bytes(), b"customer data")
+
+    def test_apply_rejects_nested_git_initialization_without_writes(self) -> None:
+        self._init_existing()
+        empty = self.root / "empty"
+        empty.mkdir()
+        product = self._write("local/product.txt", b"customer data")
+        for child in (empty, product.parent):
+            with self.subTest(child=child.name):
+                before = list(child.iterdir())
+                plan = rtree_plan(child)
+                result = rtree_apply(
+                    child,
+                    init_git=True,
+                    confirmed=True,
+                    expected_fingerprint=plan["fingerprint"],
+                )
+                self.assertFalse(result["ok"], result)
+                self.assertEqual(
+                    result["error"], "目标位于已有 Git 仓库，拒绝嵌套建仓。"
+                )
+                self.assertEqual(result["changed"], [])
+                self.assertEqual(list(child.iterdir()), before)
+
+    def test_apply_without_git_leaves_ancestor_hooks_and_refs_untouched(
+        self,
+    ) -> None:
+        self._init_existing()
+        hook = self._write(".git/hooks/pre-push", b"private custom hook")
+        refs = self._git("for-each-ref")
+        empty = self.root / "empty"
+        empty.mkdir()
+        product = self._write("local/product.txt", b"customer data")
+        for child in (empty, product.parent):
+            with self.subTest(child=child.name):
+                plan = rtree_plan(child)
+                result = rtree_apply(
+                    child,
+                    init_git=False,
+                    confirmed=True,
+                    expected_fingerprint=plan["fingerprint"],
+                )
+                self.assertTrue(result["ok"], result)
+                self.assertTrue((child / "AGENTS.md").is_file())
+                self.assertTrue((child / MANIFEST_PATH).is_file())
+                self.assertFalse((child / ".git").exists())
+                self.assertEqual(result["manifest"]["hooks_sha256"], {})
+                self.assertFalse(
+                    any(name.startswith("git:") for name in result["changed"])
+                )
+        self.assertEqual(product.read_bytes(), b"customer data")
+        self.assertEqual(hook.read_bytes(), b"private custom hook")
+        self.assertFalse((hook.parent / "pre-merge-commit").exists())
+        self.assertEqual(self._git("for-each-ref"), refs)
+
+    def test_inspect_and_plan_report_bare_git_ancestor(self) -> None:
+        self._require_git()
+        self._git("init", "--bare", "--template=")
+        child = self.root / "nested"
+        child.mkdir()
+        self._assert_nested_git_plan(child, "Empty")
+        result = rtree_apply(child, init_git=True, confirmed=True)
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["error"], "目标位于已有 Git 仓库，拒绝嵌套建仓。")
+        self.assertEqual(result["changed"], [])
+
+    def test_skip_git_still_works_when_git_executable_is_missing(self) -> None:
+        with patch(
+            "rtree_workflow.git_ops.subprocess.run",
+            side_effect=FileNotFoundError("git"),
+        ):
+            status = rtree_inspect(self.root)
+            self.assertTrue(status["ok"], status)
+            self.assertIsNone(status["git"]["ancestor_root"])
+            plan = rtree_plan(self.root)
+            self.assertTrue(plan["ok"], plan)
+            self.assertEqual(plan["git_init"], "empty_main")
+            rejected = rtree_apply(self.root, init_git=True)
+            self.assertFalse(rejected["ok"], rejected)
+            self.assertIn("无法运行 Git", rejected["error"])
+            self.assertEqual(rejected["changed"], [])
+            result = rtree_apply(self.root, init_git=False)
+            self.assertTrue(result["ok"], result)
+
     def test_empty_bootstrap_and_idempotency(self) -> None:
         self._require_git()
         self._write(".DS_Store", b"ignored")
         self._write("Thumbs.db", b"ignored too")
         result = rtree_inspect(self.root)
         self.assertEqual(result["state"], "Empty")
+        self.assertIsNone(result["git"]["ancestor_root"])
         plan = rtree_plan(self.root)
+        self.assertEqual(plan["git_init"], "empty_main")
         self.assertFalse(plan["needs_confirmation"])
         self.assertIn("AGENTS.md", plan["create"])
         self.assertFalse((self.root / ".git").exists())
@@ -149,6 +271,7 @@ class EngineTests(unittest.TestCase):
         index = (self.root / ".git/index").read_bytes()
         facts = rtree_inspect(self.root)
         self.assertEqual(facts["state"], "GitRepo")
+        self.assertIsNone(facts["git"]["ancestor_root"])
         self.assertEqual({rule["path"]: rule[
             "status"] for rule in facts["rules"]},
                          {"AGENTS.md": "tracked", "CLAUDE.md": "tracked",
