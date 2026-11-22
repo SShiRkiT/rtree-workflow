@@ -14,13 +14,10 @@ _PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
 _PATH = {
     "type": "string",
-    "minLength": 1,
-    "description": "目标项目根目录 / Target project root directory.",
 }
 _MODE = {
     "type": "string",
     "enum": ["takeover", "non_invasive"],
-    "default": "takeover",
 }
 
 
@@ -50,73 +47,65 @@ class Tool:
 _TOOLS = {
     "rtree_inspect": Tool(
         engine.rtree_inspect,
-        "只读检查项目状态和双常驻分支。 / Inspect project and branch state.",
+        "只读检查项目状态和分支。",
         {"path": _PATH},
     ),
     "rtree_plan": Tool(
         engine.rtree_plan,
-        "只读预览双常驻分支的初始化或接管。 / "
-        "Preview dual-branch setup and rule migration.",
+        "预览初始化或接管。 / "
+        "",
         {"path": _PATH, "mode": _MODE},
     ),
     "rtree_apply": Tool(
         engine.rtree_apply,
         (
-            "应用双常驻分支提案；存量规则需确认。先调用 rtree_plan，"
-            "原样传入其 fingerprint，不要传空白或占位字符串。 / "
-            "Apply a dual-branch plan; confirm existing rules first. Call "
-            "rtree_plan and pass its exact fingerprint, not a placeholder."
+            "应用已确认提案。"
+            ""
+            ""
+            ""
         ),
         {
             "path": _PATH,
             "mode": _MODE,
-            "init_git": {"type": "boolean", "default": True},
-            "confirmed": {"type": "boolean", "default": False},
+            "init_git": {"type": "boolean"},
+            "confirmed": {"type": "boolean"},
             "expected_fingerprint": {
                 "type": "string",
-                "minLength": 1,
-                "description": (
-                    "可选。建议先调用 rtree_plan 获取真实 fingerprint 并原样传入，"
-                    "不要传空白或占位字符串。 / Optional. Pass the exact "
-                    "fingerprint from rtree_plan, not a blank or placeholder."
-                ),
             },
         },
     ),
     "rtree_validate": Tool(
         engine.rtree_validate,
-        "只读校验双常驻分支拓扑、纯净发布和工作流门禁。 / "
-        "Check branch topology, clean publishing, and workflow integrity.",
-        {"path": _PATH},
+        "校验工作流规范。"
+        "",
+        {"path": _PATH, "diff": {"type": "boolean", "default": False}},
     ),
     "rtree_upgrade": Tool(
         engine.rtree_upgrade,
-        "预览或更新 v2 受管钩子和模板指纹；不改写 Git 历史。 / "
-        "Preview or upgrade v2 hooks and hashes without rewriting history.",
+        "预览或刷新受管钩子和指纹。"
+        "",
         {
             "path": _PATH,
-            "dry_run": {"type": "boolean", "default": False},
-            "upgrade_root_agents": {"type": "boolean", "default": False},
+            "dry_run": {"type": "boolean"},
+            "upgrade_root_agents": {"type": "boolean"},
         },
     ),
     "rtree_snapshot": Tool(
         engine.rtree_snapshot,
-        "免切分支保存兼容性元数据快照；不作发布或日常研发留痕。 / "
-        "Snapshot metadata for compatibility, not development or publishing.",
+        "保存兼容性元数据快照。"
+        "",
         {
             "path": _PATH,
             "message": {
                 "type": "string",
-                "minLength": 1,
-                "default": engine.SNAPSHOT_MESSAGE,
             },
         },
     ),
     "rtree_publish": Tool(
         publish,
-        "免切分支从 rtree-workflow 或授权热修源生成 repo-publish 纯净提交，"
-        "支持成对版本 Tag 和上游纯净合并。 / Publish a filtered development "
-        "or hotfix commit with paired tags and clean upstream merging.",
+        "发布。"
+        ""
+        "",
         {
             "path": _PATH,
             "source": {"type": "string"},
@@ -125,22 +114,25 @@ _TOOLS = {
             "strategy": {
                 "type": "string",
                 "enum": ["ff_only", "allow_clean_merge"],
-                "default": "ff_only",
             },
-            "dry_run": {"type": "boolean", "default": False},
         },
     ),
     "rtree_archive_branch": Tool(
         archive_branch,
-        "经人工确认后，在合回提交上创建 archive/<branch> Tag 并原子删除分支。 / "
-        "After confirmation, atomically tag the merge and delete the branch.",
+        "确认后归档并删除分支。"
+        "",
         {
             "path": _PATH,
             "branch": {"type": "string", "minLength": 1},
             "merge_commit": {"type": "string", "minLength": 1},
-            "confirmed": {"type": "boolean", "default": False},
+            "confirmed": {"type": "boolean"},
         },
         required=("path", "branch", "merge_commit"),
+    ),
+    "rtree_sync_check": Tool(
+        engine.rtree_sync_check,
+        "诊断工作区同步提醒。",
+        {"path": _PATH},
     ),
 }
 
@@ -196,6 +188,7 @@ def _dispatch(method: str, params: _Json) -> _Json:
         selected = version if version in _PROTOCOLS else _PROTOCOLS[0]
         return {
             "protocolVersion": selected,
+            "instructions": "存在 .rtree/ 时先同步诊断，再校验。",
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {
                 "name": "rtree-workflow",

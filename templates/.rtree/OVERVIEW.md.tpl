@@ -45,4 +45,16 @@ file-repo.
 - 工程速查：构建 `{{BUILD_CMD}}`；测试 `{{TEST_CMD}}`；代码检查 `{{LINT_CMD}}`。
 - 调试入口：[启动命令、常用断点、日志或复现路径，说明如何验证改动。]
 - 代码风格：不强制使用 Python；Python 代码遵循 PEP 8，其他语言优先遵循原有规范，整体保持易读的缩进、命名和分段。
-- 术语与历史决策：[CONTEXT.md](CONTEXT.md) · [DECISION.md](DECISION.md)。
+
+## 6. rtree-workflow 文档同步与主从分工
+
+完整日常协作规范见目标项目本地 [`rtree-workflow` Skill](.rtree/.misc/.skill/rtree-workflow/SKILL.md)。主代理在任务启动前主动调用 `skill` 工具加载该 Skill；无法加载时读取上述本地兜底文件。
+
+| 文档 | 读取时机 | 事件驱动写入时机 |
+| --- | --- | --- |
+| `STATE.md` / `.state-files/` | 任务启动、恢复或切换前；执行阶段或叶子时读相关详档 | 节点开工、阻塞、验收完成、取消或回退时立即更新详档；特性分支并行期不改总索引，合回 `rtree-workflow` 后立即同步 `STATE.md`。 |
+| `DECISION.md` / `.decisions-files/` | 方向或边界取舍前；需要追溯决策动机时 | 方向拍板、取代或回滚时立即新增或更新 ADR，并同步索引。 |
+| `CONTEXT.md` | 术语有歧义或实体边界不清时 | 新增、改名、废弃领域术语，或实体边界变化时立即更新。 |
+| `OVERVIEW.md` | 首次接手或任务跨模块时 | 目录拓扑、核心模块职责、边界或主链路变化时立即更新。 |
+
+事件写入不等会话结束或提交前集中补写。主代理在 `writeScope` 中为每份详档指定唯一写入子代理，并将 `.rtree/` 更新纳入叶子 DoD；子代理按授权范围即时留痕并返回证据。里程碑和提交前优先运行 `rtree_sync_check`，或 `python -m rtree_workflow sync-check .` / `python -m rtree_workflow validate . --diff`；收尾汇报附已更新文件，或说明暂缓原因和后续责任节点。

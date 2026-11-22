@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rtree-workflow"
-version = "1.0.0"
+version = "2.1.0"
 description = "Deterministic R-Tree workflow engine, CLI, and stdio MCP server"
 requires-python = ">=3.10"
 dependencies = []
@@ -20,6 +20,9 @@ where = ["src"]
 [tool.setuptools.data-files]
 "share/rtree-workflow/templates/root" = ["templates/root/*.md.tpl"]
 "share/rtree-workflow/templates/.rtree" = ["templates/.rtree/*.md.tpl"]
+"share/rtree-workflow/templates/.rtree/.misc/.skill/rtree-workflow" = [
+    "templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md",
+]
 "share/rtree-workflow/templates/.rtree/.state-files/M01-foundation" = [
     "templates/.rtree/.state-files/M01-foundation/*.md.tpl",
 ]

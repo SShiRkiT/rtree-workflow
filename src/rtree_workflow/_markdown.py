@@ -34,7 +34,28 @@ _GIT_TITLES = {
     "Git 客户主线隔离",
     "Git 分支与纯净发布",
 }
-_SYNC_TITLE = "会话收尾同步门禁（Definition of Done）"
+_SYNC_TITLE = "持续同步与提交门禁（Definition of Done）"
+_LEGACY_SYNC_TITLES = {
+    "会话收尾同步门禁",
+    "会话收尾同步门禁（Definition of Done）",
+}
+_CONTEXT_TITLES = {
+    "渐进式上下文路由",
+    "渐进式上下文路由表",
+    "渐进式上下文路由表（Context Routing）",
+}
+_LEGACY_CONTEXT_INTRO = "新会话先读当前进度，其余按任务需要逐层打开。"
+_CONTEXT_INTRO = "任务启动、恢复或切换前先读当前进度，其余按任务需要逐层打开。"
+_LEGACY_STATE_CELLS = {
+    "新会话先读": "任务启动、恢复或切换前先读",
+    "新会话必读": "任务启动、恢复或切换前先读",
+    "新会话必读，确认当前进度、阶段与阻塞": (
+        "任务启动、恢复或切换前先读，确认当前进度、阶段与阻塞"
+    ),
+    "每次恢复会话先读": "任务启动、恢复或切换前先读",
+}
+_STATE_ROUTE = re.compile(r"\]\(<?\.rtree/STATE\.md>?\)")
+_SKILL_PATH = "`.rtree/.misc/.skill/rtree-workflow/SKILL.md`"
 _LEGACY_GIT = {
     "- 仅在独立的 `rtree-workflow` 分支跟踪 `AGENTS.md` 与 `.rtree/` 内的工作流元数据，"
     "禁止混入产品分支或发布到客户远端。",
@@ -62,7 +83,7 @@ def _section_kind(title: str) -> str:
     title = _SECTION_NUMBER.sub("", title)
     if title in _GIT_TITLES:
         return "git"
-    if title == _SYNC_TITLE:
+    if title == _SYNC_TITLE or title in _LEGACY_SYNC_TITLES:
         return "sync"
     return ""
 
@@ -119,6 +140,14 @@ def _scratch_route(line: str) -> bool:
     ))
 
 
+def _legacy_context_route(line: str) -> bool:
+    """Detect the old session-only context routing wording."""
+    return (
+        _LEGACY_CONTEXT_INTRO in line
+        or any(old in line for old in _LEGACY_STATE_CELLS)
+    )
+
+
 def _v2_drift(text: str) -> list[str]:
     codes: list[str] = []
     for kind, _, _, block in _managed_blocks(text):
@@ -130,8 +159,13 @@ def _v2_drift(text: str) -> list[str]:
         ):
             if "legacy_git_isolation" not in codes:
                 codes.append("legacy_git_isolation")
-        if kind == "sync" and _normalized_block(block) == _LEGACY_SYNC:
-            codes.append("legacy_session_sync")
+        if kind == "sync" and (
+            (heading and _SECTION_NUMBER.sub("", heading[2])
+             in _LEGACY_SYNC_TITLES)
+            or _normalized_block(block) == _LEGACY_SYNC
+        ):
+            if "legacy_session_sync" not in codes:
+                codes.append("legacy_session_sync")
     scratch_markers = ("纯文本", ".scratch/.tmp/", ".scratch/.gitignore")
     if any(
         _scratch_route(line) and not all(
@@ -140,6 +174,11 @@ def _v2_drift(text: str) -> list[str]:
         for _, line, commands in _entry_lines(text) if not commands
     ):
         codes.append("legacy_scratch_route")
+    if any(
+        _legacy_context_route(line) and not commands
+        for _, line, commands in _entry_lines(text)
+    ):
+        codes.append("legacy_context_route")
     return codes
 
 
@@ -176,12 +215,27 @@ def _upgrade_v2(text: str, canonical: str) -> str:
                 for item in git_blocks[1:]
             ):
                 replacements[start] = (end, "")
+        elif kind == "sync" and heading and (
+            _SECTION_NUMBER.sub("", heading[2]) in _LEGACY_SYNC_TITLES
+        ):
+            replacements[start] = (
+                end, f"{heading[1]} {_SYNC_TITLE}{newline}"
+            )
         elif kind == "sync" and _normalized_block(block) == _LEGACY_SYNC:
             if sync_blocks:
                 content = (newline * 2).join(
                     item.strip() for item in sync_blocks
                 )
                 replacements[start] = (end, content + newline)
+    if "legacy_context_route" in changes:
+        for index, line, commands in _entry_lines(text):
+            if commands or not _legacy_context_route(line):
+                continue
+            updated = line.replace(_LEGACY_CONTEXT_INTRO, _CONTEXT_INTRO)
+            for old, new in _LEGACY_STATE_CELLS.items():
+                updated = updated.replace(old, new)
+            if updated != line:
+                replacements[index - 1] = (index, updated + newline)
     if "legacy_scratch_route" in changes:
         route = next(
             (line for _, line, _ in _entry_lines(canonical)
@@ -211,7 +265,29 @@ def _upgrade_v2(text: str, canonical: str) -> str:
         else:
             result.append(lines[index])
             index += 1
-    return "".join(result)
+    upgraded = "".join(result)
+    if not {"legacy_session_sync", "legacy_context_route"}.intersection(changes):
+        return upgraded
+    active = list(_entry_lines(upgraded))
+    if any(_SKILL_PATH in line for _, line, _ in active):
+        return upgraded
+    directive = next(
+        (line for _, line, _ in _entry_lines(canonical) if _SKILL_PATH in line),
+        None,
+    )
+    if directive is None:
+        return upgraded
+    heading = next(
+        (number for number, line, _ in active if re.match(r"^#\s", line)), 0,
+    )
+    lines = upgraded.splitlines(keepends=True)
+    paragraph = f"{newline}{directive}{newline}"
+    if heading and not lines[heading - 1].endswith(("\r", "\n")):
+        paragraph = newline + paragraph
+    if heading == len(lines) or lines[heading].strip():
+        paragraph += newline
+    lines.insert(heading, paragraph)
+    return "".join(lines)
 
 
 def _without_comments(text: str) -> str:

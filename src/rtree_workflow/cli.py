@@ -40,6 +40,7 @@ def _parser() -> argparse.ArgumentParser:
         "plan": "生成只读初始化或接管提案",
         "apply": "应用已预检的提案",
         "validate": "只读校验工作流规范",
+        "sync-check": "只读诊断工作流同步提醒",
         "upgrade": "无损更新受管钩子及清单",
         "snapshot": "免切分支提交兼容性元数据快照",
         "publish": "生成 repo-publish 纯净发布提交",
@@ -52,6 +53,8 @@ def _parser() -> argparse.ArgumentParser:
             "--json", action="store_true", default=argparse.SUPPRESS,
             help="输出原始 JSON",
         )
+        if name == "validate":
+            sub.add_argument("--diff", action="store_true")
         if name in ("plan", "apply"):
             sub.add_argument(
                 "--mode", choices=("takeover", "non_invasive"),
@@ -96,6 +99,8 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
         return engine.publish(values.pop("path"), **values)
     if command == "archive-branch":
         return engine.archive_branch(values.pop("path"), **values)
+    if command == "sync-check":
+        return engine.rtree_sync_check(values.pop("path"))
     function = getattr(engine, f"rtree_{command}")
     result: dict[str, Any] = function(**values)
     return result

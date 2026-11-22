@@ -9,6 +9,7 @@ from .engine import (
     rtree_inspect,
     rtree_plan,
     rtree_snapshot,
+    rtree_sync_check,
     rtree_upgrade,
     rtree_validate,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "rtree_inspect",
     "rtree_plan",
     "rtree_snapshot",
+    "rtree_sync_check",
     "rtree_upgrade",
     "rtree_validate",
 ]

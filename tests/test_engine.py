@@ -25,6 +25,7 @@ from rtree_workflow.models import (  # noqa: E402
     HOOK_NAMES,
     MANIFEST_PATH,
     RULE_FILES,
+    WORKFLOW_SKILL,
     ProjectState,
 )
 
@@ -214,7 +215,7 @@ class EngineTests(unittest.TestCase):
         actual = rtree_validate(self.root)
         self.assertTrue(actual["ok"], actual)
         self.assertEqual(actual["info"], [])
-        self.assertFalse((self.root / ".rtree/.misc").exists())
+        self.assertTrue((self.root / WORKFLOW_SKILL).is_file())
         repeated = rtree_apply(self.root)
         self.assertTrue(repeated["ok"], repeated)
         self.assertEqual(repeated["changed"], [])
@@ -305,7 +306,9 @@ class EngineTests(unittest.TestCase):
             b"keep exact bytes")
         self.assertEqual((self.root / "GEMINI.md").read_bytes(),
             b"keep these too")
-        self.assertFalse((self.root / ".rtree/.misc").exists())
+        self.assertEqual(result["manifest"]["migrated_rules"], [])
+        self.assertFalse((self.root / ".rtree/.misc/.skill/AGENTS.md").exists())
+        self.assertTrue((self.root / WORKFLOW_SKILL).is_file())
 
     def test_confirmed_fingerprint_rejects_stale_plan(self) -> None:
         self._write("AGENTS.md", "original evidence")

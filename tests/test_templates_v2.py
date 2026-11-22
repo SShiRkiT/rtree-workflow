@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from rtree_workflow import _files, _markdown, engine
 from rtree_workflow.detector import tomllib
-from rtree_workflow.models import CommandMap, HOOK_NAMES
+from rtree_workflow.models import HOOK_NAMES, WORKFLOW_SKILL, CommandMap
 
 _REPO = Path(__file__).resolve().parents[1]
 _SCRATCH_IGNORE = ".rtree/.scratch/.gitignore"
@@ -54,42 +54,47 @@ class TemplatesV2Tests(unittest.TestCase):
                                             else source)
                 expected[relative.as_posix().removesuffix(".tpl")] = path
         markdown_names = list(expected)
-        expected[_SCRATCH_IGNORE] = source / _SCRATCH_IGNORE
-        actual = _files.documents()
+        for name in (_SCRATCH_IGNORE, WORKFLOW_SKILL):
+            expected[name] = source / name
+        actual = engine._managed_documents()
         self.assertEqual(actual, expected)
-        self.assertEqual(list(actual), markdown_names + [_SCRATCH_IGNORE])
-        self.assertEqual(list(actual), list(_files.documents()))
+        self.assertEqual(
+            list(actual), markdown_names + [_SCRATCH_IGNORE, WORKFLOW_SKILL],
+        )
+        self.assertEqual(list(actual), list(engine._managed_documents()))
         for name, path in actual.items():
             with self.subTest(destination=name):
                 rendered = _files.render(path, "示例项目", self.commands)
                 self.assertIsInstance(rendered, bytes)
                 self.assertNotIn(b"{{", rendered)
                 self.assertFalse(name.endswith(".tpl"))
-        self.assertEqual(
-            _files.render(actual[_SCRATCH_IGNORE], "示例项目", self.commands),
-            actual[_SCRATCH_IGNORE].read_bytes(),
-        )
+        for name in (_SCRATCH_IGNORE, WORKFLOW_SKILL):
+            with self.subTest(asset=name):
+                self.assertEqual(
+                    _files.render(actual[name], "示例项目", self.commands),
+                    actual[name].read_bytes(),
+                )
 
-    def test_hidden_asset_participates_in_manifest_hashes(self) -> None:
+    def test_hidden_assets_participate_in_manifest_hashes(self) -> None:
         source = _files.template_root()
-        manifest = engine._manifest_data({}, {})
-        expected = hashlib.sha256((source / _SCRATCH_IGNORE).read_bytes())
-        self.assertEqual(
-            manifest["templates_sha256"][_SCRATCH_IGNORE], expected.hexdigest()
-        )
-        self.assertEqual(
-            set(manifest["templates_sha256"]), set(_files.documents())
-        )
+        hashes = engine._manifest_data({}, {})["templates_sha256"]
+        self.assertEqual(set(hashes), set(engine._managed_documents()))
         with tempfile.TemporaryDirectory(prefix="rtree-v2-") as directory:
             copied = Path(directory) / "templates"
             shutil.copytree(source, copied)
-            asset = copied / _SCRATCH_IGNORE
-            asset.write_bytes(asset.read_bytes() + b"# changed\n")
-            with patch.object(_files, "template_root", return_value=copied):
-                changed = engine._manifest_data({}, {})
-            self.assertNotEqual(
-                manifest["templates_sha256"][_SCRATCH_IGNORE],
-                changed["templates_sha256"][_SCRATCH_IGNORE],
+            assets = (_SCRATCH_IGNORE, WORKFLOW_SKILL)
+            for name in assets:
+                original = (source / name).read_bytes()
+                self.assertEqual(hashes[name], hashlib.sha256(original).hexdigest())
+                (copied / name).write_bytes(original + b"# changed\n")
+            with (
+                patch.object(_files, "template_root", return_value=copied),
+                patch.object(engine, "template_root", return_value=copied),
+            ):
+                changed = engine._manifest_data({}, {})["templates_sha256"]
+            self.assertEqual(
+                {name for name in hashes if hashes[name] != changed[name]},
+                set(assets),
             )
 
     def test_agents_render_contains_v2_branch_and_push_rules(self) -> None:
@@ -108,6 +113,13 @@ class TemplatesV2Tests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.canonical)
         self.assertNotIn("{{", self.canonical)
+        self.assertNotIn("新会话", self.canonical)
+        self.assertNotIn("会话收尾同步门禁", self.canonical)
+        self.assertIn("主动调用 `skill` 工具加载 `rtree-workflow`", self.canonical)
+        self.assertIn(f"`{WORKFLOW_SKILL}`", self.canonical)
+        self.assertIn("## 四、持续同步与提交门禁", self.canonical)
+        self.assertIn("提交前运行 `rtree_sync_check` 或 `rtree_validate`", self.canonical)
+        self.assertNotIn("事件驱动写入时机", self.canonical)
         self.assertEqual(_markdown.placeholders(self.canonical), [])
         self.assertEqual(_markdown.agents_drift(self.canonical), [])
         self.assertLessEqual(len(self.canonical.splitlines()), 85)
@@ -135,8 +147,11 @@ class TemplatesV2Tests(unittest.TestCase):
                 with self.subTest(title=title, newline=repr(newline)):
                     legacy = (
                         "# 项目自定义入口\n\n## 一、路由\n\n"
+                        "新会话先读当前进度，其余按任务需要逐层打开。\n\n"
                         "| 用途 | 入口 | 时机 | 项目约束 |\n"
                         "| --- | --- | --- | --- |\n"
+                        "| 新会话必读 | [STATE.md](.rtree/STATE.md) | "
+                        "任务启动 | 按项目准备输入 |\n"
                         "| 临时推演 | [.scratch/](<.rtree/.scratch/>) | "
                         "不提交草稿 | 客户资料先脱敏 |\n"
                         "\n## 二、" + title + "\n\n" + _LEGACY_GIT
@@ -165,6 +180,12 @@ class TemplatesV2Tests(unittest.TestCase):
                     self.assertIn("客户资料先脱敏", upgraded)
                     self.assertNotIn("禁止混入产品分支", upgraded)
                     self.assertNotIn("阶段 Commit 前同步更新", upgraded)
+                    self.assertNotIn("新会话", upgraded)
+                    self.assertNotIn("会话收尾同步门禁", upgraded)
+                    self.assertIn("任务启动、恢复或切换前先读", upgraded)
+                    self.assertIn("按项目准备输入", upgraded)
+                    self.assertIn("持续同步与提交门禁", upgraded)
+                    self.assertIn(f"`{WORKFLOW_SKILL}`", upgraded)
                     self.assertEqual(_markdown.agents_drift(upgraded), [])
                     self.assertEqual(
                         _markdown.upgrade_agents(upgraded, self.canonical),

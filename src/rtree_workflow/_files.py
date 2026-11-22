@@ -10,7 +10,13 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Iterator
 
-from .models import COMMAND_PLACEHOLDERS, HOOK_NAMES, CommandMap, WorkflowError
+from .models import (
+    COMMAND_PLACEHOLDERS,
+    HOOK_NAMES,
+    WORKFLOW_SKILL,
+    CommandMap,
+    WorkflowError,
+)
 
 _SOURCE_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_DATA = "share/rtree-workflow/templates"
@@ -137,7 +143,13 @@ def render(template: Path, name: str, commands: CommandMap) -> bytes:
     for key, placeholder in COMMAND_PLACEHOLDERS.items():
         command = commands[key] or "TBD（待项目确认）"
         values[placeholder] = command.replace("`", "'")
+    if template.suffix != ".tpl":
+        return template.read_bytes()
     text = template.read_text(encoding="utf-8")
+    if template.name == "OVERVIEW.md.tpl":
+        # This template is rendered inside .rtree/, alongside .misc/.
+        skill_link = WORKFLOW_SKILL.removeprefix(".rtree/")
+        text = text.replace(f"]({WORKFLOW_SKILL})", f"]({skill_link})")
     return _PLACEHOLDER.sub(lambda match: values[match[1]], text).encode(
         "utf-8"
     )

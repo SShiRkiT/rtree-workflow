@@ -5,6 +5,8 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 
 # rtree-init
 
+本 Skill 负责初始化、接管、校验、升级、纯净发布、热修与已合回分支归档。日常研发协作、四类文档持续同步与里程碑核验由 [rtree-workflow Skill](<../rtree-workflow/SKILL.md>) 负责；主代理进入这些流程时须主动加载该 Skill，不以本 Skill 或外部预设代替。
+
 ## 入口与硬边界
 
 - 明确目标项目的绝对路径 `path`；路径不明先澄清，同一次流程始终使用同一 `path`。
@@ -49,11 +51,10 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 2. 需要升级时先调 `rtree_upgrade(path, dry_run=true, upgrade_root_agents=true)`，展示更新、保留和冲突项。不覆盖业务文档或历史归档；旧分支或受管范围不明时停止核实，不擅自改名或覆盖。
 3. 用户确认预览后将 `dry_run` 改为 `false`，再执行 `rtree_validate(path)`。门禁通过才算完成；失败则报告阻塞，不手改钩子或指纹。
 
-## D. 并行开发与归档
+## D. 已合回分支归档
 
-1. `feat/*`、`fix/*`、`refactor/*` 从 `rtree-workflow` 切出。短期分支只写各自的 `.rtree/.state-files/<stage>/<feat>.md` 独立功能详档，不改总索引 `STATE.md`。
-2. 验收后合回 `rtree-workflow`，再统一更新 `STATE.md`。核实 `merge_commit` 在研发历史中且包含待归档分支的尖端提交；条件不满足时停止。
-3. 用户或开发者明确确认后，调用 `rtree_archive_branch(path, branch=<分支>, merge_commit=<合回提交>, confirmed=true)`。核对返回的归档 Tag 与合回提交；失败时不手工删除分支。
+1. 按 `rtree-workflow` Skill 核验并行开发的叶子交付与合回后的索引同步。核实 `merge_commit` 在研发历史中且包含待归档分支的尖端提交；条件不满足时停止。
+2. 用户或开发者明确确认后，调用 `rtree_archive_branch(path, branch=<分支>, merge_commit=<合回提交>, confirmed=true)`。核对返回的归档 Tag 与合回提交；失败时不手工删除分支。
 
 ## E. 纯净发布、热修与防误推
 

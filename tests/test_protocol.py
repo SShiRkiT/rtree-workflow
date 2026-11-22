@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -47,33 +48,30 @@ class ProtocolTests(unittest.TestCase):
             _rpc("tools/call", 3, name="rtree_inspect",
                 arguments={"path": root}),
             _rpc("ping", 4),
+            _rpc("tools/call", 5, name="rtree_sync_check",
+                 arguments={"path": root}),
         ]
 
     def _assert_responses(self, replies: list[dict[str, Any]]) -> None:
-        self.assertEqual([reply["id"] for reply in replies], [1, 2, 3, 4])
+        self.assertEqual([reply["id"] for reply in replies], [1, 2, 3, 4, 5])
         init = replies[0]["result"]
         self.assertEqual(init["protocolVersion"], "2024-11-05")
         self.assertEqual(init["serverInfo"]["name"], "rtree-workflow")
+        self.assertTrue(init["instructions"].strip())
         tool_list = replies[1]["result"]["tools"]
-        self.assertEqual(len(tool_list), 8)
+        self.assertEqual(len(tool_list), 9)
         tools = {tool["name"]: tool for tool in tool_list}
         self.assertEqual(set(tools), {f"rtree_{name}" for name in (
             "inspect", "plan", "apply", "validate", "upgrade", "snapshot",
-            "publish", "archive_branch",
+            "publish", "archive_branch", "sync_check",
         )})
         self.assertEqual(tools["rtree_apply"]["inputSchema"]["required"],
                          ["path"])
-        self.assertFalse(tools["rtree_apply"]["inputSchema"]["properties"]
-                         ["confirmed"]["default"])
         self.assertEqual(tools["rtree_publish"]["inputSchema"]["required"],
                          ["path"])
         self.assertEqual(
             tools["rtree_archive_branch"]["inputSchema"]["required"],
             ["path", "branch", "merge_commit"],
-        )
-        self.assertFalse(
-            tools["rtree_archive_branch"]["inputSchema"]["properties"]
-            ["confirmed"]["default"]
         )
         result = replies[2]["result"]
         self.assertFalse(result["isError"])
@@ -81,6 +79,36 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(json.loads(result["content"][0]["text"]),
                          result["structuredContent"])
         self.assertEqual(replies[3]["result"], {})
+        sync = replies[4]["result"]
+        self.assertFalse(sync["isError"])
+        self.assertTrue(sync["structuredContent"]["ok"])
+        self.assertEqual(sync["structuredContent"]["suggestions"], [])
+        self.assertEqual(json.loads(sync["content"][0]["text"]),
+                         sync["structuredContent"])
+
+    def _assert_token_budget(self, text: str) -> None:
+        self.assertLess(len(re.findall(
+            r"[A-Za-z0-9_]+|[\u4e00-\u9fff]|[^\sA-Za-z0-9_\u4e00-\u9fff]", text,
+        )), 150)
+        self.assertLess(len(text.encode("utf-8")) // 3, 150)
+
+    def test_mcp_wire_descriptors_and_instructions_fit_token_budget(self) -> None:
+        requests = b"\n".join([_rpc("initialize", 1), _rpc("tools/list", 2), b""])
+        result = _call("mcp", data=requests)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        initialize, listing = map(json.loads, result.stdout.splitlines())
+        instructions = initialize["result"]["instructions"]
+        self.assertIsInstance(instructions, str)
+        self.assertTrue(instructions.strip())
+        self._assert_token_budget(instructions)
+        tools = listing["result"]["tools"]
+        self.assertEqual(len(tools), 9)
+        for tool in tools:
+            with self.subTest(tool=tool["name"]):
+                descriptor = json.dumps(
+                    tool, ensure_ascii=False, separators=(",", ":"),
+                )
+                self._assert_token_budget(descriptor)
 
     def test_ndjson_stdio_and_notification_silence(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rtree 中文 ") as root:
@@ -140,6 +168,20 @@ class ProtocolTests(unittest.TestCase):
             payload = json.loads(check.stdout)
             self.assertTrue(payload["ok"])
             self.assertEqual(payload["info"], [])
+
+            sync = _call("sync-check", directory, "--json")
+            self.assertEqual(sync.returncode, 0, sync.stdout + sync.stderr)
+            sync_payload = json.loads(sync.stdout)
+            self.assertTrue(sync_payload["ok"])
+            self.assertEqual(sync_payload["suggestions"], [])
+
+            diff = _call("validate", directory, "--diff", "--json")
+            self.assertEqual(diff.returncode, 0, diff.stdout + diff.stderr)
+            diff_payload = json.loads(diff.stdout)
+            self.assertEqual(diff_payload, {
+                **payload,
+                "info": {"messages": payload["info"], "sync_check": sync_payload},
+            })
 
             text_check = _call("validate", directory)
             self.assertEqual(text_check.returncode, 0, text_check.stderr)
