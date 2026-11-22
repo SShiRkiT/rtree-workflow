@@ -25,7 +25,6 @@ _PUBLISH_OPTIONS = {
     "version": _VERSION,
     "upstream_commit": _UPSTREAM,
     "strategy": "allow_clean_merge",
-    "dry_run": True,
 }
 _ARCHIVE_OPTIONS = {
     "branch": "feat/example",
@@ -96,7 +95,9 @@ class V2ContractTests(unittest.TestCase):
                     engine, "publish", return_value=result, create=True,
                 ) as publish, redirect_stdout(output):
                     self.assertEqual(cli.main(args), code)
-                publish.assert_called_once_with(_ROOT, **_PUBLISH_OPTIONS)
+                publish.assert_called_once_with(
+                    _ROOT, **_PUBLISH_OPTIONS, dry_run=True,
+                )
                 self.assertEqual(json.loads(output.getvalue()), result)
 
     def test_cli_archive_forwards_all_options(self) -> None:
@@ -133,13 +134,32 @@ class V2ContractTests(unittest.TestCase):
                     cli.main(args)
                 self.assertEqual(raised.exception.code, 2)
 
-    def test_mcp_lists_both_input_schemas(self) -> None:
+    def test_mcp_lists_compact_input_schemas(self) -> None:
         tools = _rpc("tools/list")["result"]["tools"]
         schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
-        path_schema = schemas["rtree_inspect"]["properties"]["path"]
-        self.assertEqual(
-            path_schema, schemas["rtree_validate"]["properties"]["path"],
-        )
+        path_schema = {"type": "string"}
+        path_only = {
+            "type": "object",
+            "properties": {"path": path_schema},
+            "required": ["path"],
+            "additionalProperties": False,
+        }
+        self.assertEqual(schemas["rtree_inspect"], path_only)
+        self.assertEqual(schemas["rtree_sync_check"], path_only)
+        self.assertEqual(schemas["rtree_validate"], {
+            **path_only,
+            "properties": {
+                "path": path_schema,
+                "diff": {"type": "boolean", "default": False},
+            },
+        })
+        self.assertEqual(schemas["rtree_apply"]["properties"], {
+            "path": path_schema,
+            "mode": {"type": "string", "enum": ["takeover", "non_invasive"]},
+            "init_git": {"type": "boolean"},
+            "confirmed": {"type": "boolean"},
+            "expected_fingerprint": {"type": "string"},
+        })
         publish = schemas["rtree_publish"]
         self.assertEqual(publish["type"], "object")
         self.assertEqual(publish["required"], ["path"])
@@ -152,9 +172,7 @@ class V2ContractTests(unittest.TestCase):
             "strategy": {
                 "type": "string",
                 "enum": ["ff_only", "allow_clean_merge"],
-                "default": "ff_only",
             },
-            "dry_run": {"type": "boolean", "default": False},
         })
         archive = schemas["rtree_archive_branch"]
         self.assertEqual(archive["type"], "object")
@@ -166,7 +184,7 @@ class V2ContractTests(unittest.TestCase):
             "path": path_schema,
             "branch": {"type": "string", "minLength": 1},
             "merge_commit": {"type": "string", "minLength": 1},
-            "confirmed": {"type": "boolean", "default": False},
+            "confirmed": {"type": "boolean"},
         })
 
     def test_mcp_forwards_options_and_serializes_results(self) -> None:
@@ -183,7 +201,8 @@ class V2ContractTests(unittest.TestCase):
                         "tools/call", name=f"rtree_{name}",
                         arguments={"path": _ROOT, **options},
                     )["result"]
-                operation.assert_called_once_with(_ROOT, **options)
+                expected = {**options, "dry_run": False} if name == "publish" else options
+                operation.assert_called_once_with(_ROOT, **expected)
                 self.assertEqual(response["structuredContent"], result)
                 self.assertEqual(response["isError"], not result["ok"])
                 self.assertEqual(

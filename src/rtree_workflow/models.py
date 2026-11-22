@@ -17,6 +17,7 @@ PRIVATE_BACKUP_REMOTE_CONFIG = "rtree.privateBackupRemote"
 RTREE_SOURCE_TRAILER = "Rtree-Source"
 MANIFEST_PATH = ".rtree/.manifest.json"
 SKILL_DIR = ".rtree/.misc/.skill"
+WORKFLOW_SKILL = f"{SKILL_DIR}/rtree-workflow/SKILL.md"
 HOOK_NAMES = ("pre-merge-commit", "pre-push")
 LINE_LIMITS = {
     "AGENTS.md": 85,

@@ -102,6 +102,53 @@ def assert_git_root(root: Path) -> None:
         raise WorkflowError(f"目标并非 Git 工作区根目录：{root}")
 
 
+def _name_status(data: bytes) -> list[dict[str, str]]:
+    """Parse Git's NUL-delimited name-status format, including rename pairs."""
+    fields = iter(data.split(b"\0")[:-1])
+    changes: list[dict[str, str]] = []
+    try:
+        for raw_status in fields:
+            status = raw_status.decode("ascii")
+            path = next(fields).decode("utf-8", errors="surrogateescape")
+            change = {"status": status, "path": path}
+            if status.startswith(("R", "C")):
+                change["old_path"] = path
+                change["path"] = next(fields).decode(
+                    "utf-8", errors="surrogateescape"
+                )
+            changes.append(change)
+    except StopIteration as exc:
+        raise WorkflowError("Git 返回了不完整的工作区变更记录。") from exc
+    return changes
+
+
+def worktree_changes(root: Path) -> list[dict[str, str]]:
+    """Read staged, unstaged, and untracked changes, without writing the index."""
+    assert_git_root(root)
+    diff = (
+        "--name-status", "-z", "--find-renames", "--no-ext-diff",
+        "--no-textconv", "--ignore-submodules=none",
+    )
+    # --cached without an explicit revision compares against the empty tree
+    # when HEAD is unborn; it does not need to create an empty-tree object.
+    groups = (
+        ("staged", _name_status(git(root, "diff", "--cached", *diff, "--"))),
+        ("unstaged", _name_status(git(root, "diff", *diff, "--"))),
+    )
+    changes = [
+        {**change, "scope": scope}
+        for scope, entries in groups
+        for change in entries
+    ]
+    untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    changes.extend(
+        {"scope": "untracked", "status": "?",
+         "path": path.decode("utf-8", errors="surrogateescape")}
+        for path in untracked.split(b"\0") if path
+    )
+    return changes
+
+
 def _identity_config(root: Path) -> list[str]:
     for kind in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
         if git_result(root, "var", kind).returncode:

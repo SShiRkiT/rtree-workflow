@@ -20,6 +20,9 @@ where = ["src"]
 [tool.setuptools.data-files]
 "share/rtree-workflow/templates/root" = ["templates/root/*.md.tpl"]
 "share/rtree-workflow/templates/.rtree" = ["templates/.rtree/*.md.tpl"]
+"share/rtree-workflow/templates/.rtree/.misc/.skill/rtree-workflow" = [
+    "templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md",
+]
 "share/rtree-workflow/templates/.rtree/.state-files/M01-foundation" = [
     "templates/.rtree/.state-files/M01-foundation/*.md.tpl",
 ]
