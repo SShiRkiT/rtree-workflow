@@ -1,4 +1,4 @@
-"""Command-line interface to the six core operations and stdio server."""
+"""Command-line interface to the workflow engine and stdio server."""
 
 import argparse
 import json
@@ -7,6 +7,28 @@ from collections.abc import Sequence
 from typing import Any
 
 from . import engine, mcp_server
+
+
+def _configure_stream(stream: Any) -> None:
+    """Configure a text stream for loss-tolerant UTF-8 output when possible."""
+    reconfigure = getattr(stream, "reconfigure", None)
+    if callable(reconfigure):
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            # Test doubles and non-standard streams may reject reconfiguration.
+            pass
+
+
+def _configure_output_streams() -> None:
+    """Use UTF-8 for CLI diagnostics and command output."""
+    _configure_stream(sys.stdout)
+    _configure_stream(sys.stderr)
+
+
+def _configure_input_stream() -> None:
+    """Use UTF-8 for text input after selecting a non-MCP command."""
+    _configure_stream(sys.stdin)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -19,47 +41,73 @@ def _parser() -> argparse.ArgumentParser:
         "apply": "应用已预检的提案",
         "validate": "只读校验工作流规范",
         "upgrade": "无损更新受管钩子及清单",
-        "snapshot": "免切分支提交工作流元数据",
+        "snapshot": "免切分支提交兼容性元数据快照",
+        "publish": "生成 repo-publish 纯净发布提交",
+        "archive-branch": "经确认归档并删除已合入的短期分支",
     }
     for name, summary in summaries.items():
         sub = commands.add_parser(name, help=summary)
         sub.add_argument("path", nargs="?", default=".", help="项目根目录")
-        sub.add_argument("--json", action="store_true",
-            default=argparse.SUPPRESS,
-                         help="输出原始 JSON")
+        sub.add_argument(
+            "--json", action="store_true", default=argparse.SUPPRESS,
+            help="输出原始 JSON",
+        )
         if name in ("plan", "apply"):
-            sub.add_argument("--mode", choices=("takeover", "non_invasive"),
-                             default="takeover")
+            sub.add_argument(
+                "--mode", choices=("takeover", "non_invasive"),
+                default="takeover",
+            )
         if name == "apply":
-            sub.add_argument("--init-git",
-                action=argparse.BooleanOptionalAction,
-                             default=True)
+            sub.add_argument(
+                "--init-git", action=argparse.BooleanOptionalAction,
+                default=True,
+            )
             sub.add_argument("--confirmed", action="store_true")
             sub.add_argument("--expected-fingerprint", help="已确认提案的指纹")
         if name == "upgrade":
             sub.add_argument("--dry-run", action="store_true")
             sub.add_argument("--upgrade-root-agents", action="store_true")
         if name == "snapshot":
-            sub.add_argument("--message", "-m",
-                default=engine.SNAPSHOT_MESSAGE)
+            sub.add_argument(
+                "--message", "-m", default=engine.SNAPSHOT_MESSAGE,
+            )
+        if name == "publish":
+            sub.add_argument("--source", help="研发主线或授权的热修源")
+            sub.add_argument("--version", help="纯净版本 Tag")
+            sub.add_argument("--upstream-commit", help="上游纯净提交")
+            sub.add_argument(
+                "--strategy", choices=("ff_only", "allow_clean_merge"),
+                default="ff_only",
+            )
+            sub.add_argument("--dry-run", action="store_true")
+        if name == "archive-branch":
+            sub.add_argument("--branch", required=True, help="待归档短期分支")
+            sub.add_argument("--merge-commit", required=True, help="合回提交")
+            sub.add_argument("--confirmed", action="store_true")
     commands.add_parser("mcp", help="启动只使用标准输入输出的 MCP 服务")
     return parser
 
 
 def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
-    function = getattr(engine, f"rtree_{args.command}")
     values = vars(args).copy()
-    values.pop("command")
+    command = values.pop("command")
     values.pop("json", None)
+    if command == "publish":
+        return engine.publish(values.pop("path"), **values)
+    if command == "archive-branch":
+        return engine.archive_branch(values.pop("path"), **values)
+    function = getattr(engine, f"rtree_{command}")
     result: dict[str, Any] = function(**values)
     return result
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run a CLI operation with stable, machine-readable exit codes."""
+    _configure_output_streams()
     args = _parser().parse_args(argv)
     if args.command == "mcp":
         return mcp_server.main()
+    _configure_input_stream()
     result = _dispatch(args)
     text = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True)
     stream = getattr(sys.stdout, "buffer", None)
@@ -67,13 +115,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         stream.write((text + "\n").encode("utf-8"))
         stream.flush()
     else:
+        output = ""
+        if not args.json:
+            outcome = "通过" if result.get("ok") else "需处理"
+            output += f"{args.command}: {outcome}\n"
+        output += text + "\n"
         try:
-            if not args.json:
-                outcome = "通过" if result.get("ok") else "需处理"
-                print(f"{args.command}: {outcome}")
-            print(text)
+            sys.stdout.write(output)
+            sys.stdout.flush()
         except UnicodeEncodeError:
-            print(json.dumps(result, indent=2, sort_keys=True))
+            binary_stream = getattr(sys.stdout, "buffer", None)
+            if binary_stream is None:
+                raise
+            binary_stream.write(output.encode("utf-8"))
+            binary_stream.flush()
     if result.get("needs_confirmation") and not result.get("ok"):
         return 2
     return 0 if result.get("ok") else 1

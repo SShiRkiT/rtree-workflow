@@ -172,7 +172,7 @@ class EngineTests(unittest.TestCase):
             self.assertIsNone(status["git"]["ancestor_root"])
             plan = rtree_plan(self.root)
             self.assertTrue(plan["ok"], plan)
-            self.assertEqual(plan["git_init"], "empty_main")
+            self.assertEqual(plan["git_init"], "empty_v2")
             rejected = rtree_apply(self.root, init_git=True)
             self.assertFalse(rejected["ok"], rejected)
             self.assertIn("无法运行 Git", rejected["error"])
@@ -188,18 +188,21 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result["state"], "Empty")
         self.assertIsNone(result["git"]["ancestor_root"])
         plan = rtree_plan(self.root)
-        self.assertEqual(plan["git_init"], "empty_main")
+        self.assertEqual(plan["git_init"], "empty_v2")
         self.assertFalse(plan["needs_confirmation"])
         self.assertIn("AGENTS.md", plan["create"])
         self.assertFalse((self.root / ".git").exists())
         result = rtree_apply(self.root)
         self.assertTrue(result["ok"], result)
-        self.assertEqual(self._git("ls-tree", "-r", "main"), b"")
+        self.assertEqual(self._git("ls-tree", "-r", "repo-publish"), b"")
         self.assertEqual(self._git("log", "-1", "--format=%s").strip(),
                          b"chore: initial empty commit")
-        self.assertEqual(self._git("branch",
-            "--show-current").strip(), b"main")
-        self.assertIn(b"rtree-workflow", self._git("branch", "--list"))
+        self.assertEqual(self._git("branch", "--show-current").strip(),
+                         b"rtree-workflow")
+        branches = self._git("for-each-ref", "--format=%(refname:short)",
+                             "refs/heads").splitlines()
+        self.assertEqual(set(branches), {b"rtree-workflow", b"repo-publish"})
+        self.assertTrue((self.root / ".rtree/.scratch/.gitignore").is_file())
         for name in HOOK_NAMES:
             installed = self.root / ".git/hooks" / name
             canonical = _REPO / "templates/git/hooks" / name
@@ -262,7 +265,7 @@ class EngineTests(unittest.TestCase):
         self._write("AGENTS.md", "tracked original")
         self._write("CLAUDE.md", "tracked original 2")
         self._write("business.txt", "shipping content")
-        self._git("add", "AGENTS.md", "CLAUDE.md", "business.txt")
+        self._git("add", "CLAUDE.md", "business.txt")
         self._git("commit", "-m", "product baseline")
         self._write(".cursorrules", "untracked original")
         self._write("staged.txt", "staged business")
@@ -274,7 +277,7 @@ class EngineTests(unittest.TestCase):
         self.assertIsNone(facts["git"]["ancestor_root"])
         self.assertEqual({rule["path"]: rule[
             "status"] for rule in facts["rules"]},
-                         {"AGENTS.md": "tracked", "CLAUDE.md": "tracked",
+                         {"AGENTS.md": "untracked", "CLAUDE.md": "tracked",
                           ".cursorrules": "untracked"})
         self.assertTrue(rtree_apply(self.root)["needs_confirmation"])
         self.assertFalse((self.root / ".rtree").exists())
@@ -282,8 +285,8 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(self._git("rev-parse", "HEAD"), head)
         self.assertEqual((self.root / ".git/index").read_bytes(), index)
-        self.assertEqual(self._git("show", "main:AGENTS.md"),
-            b"tracked original")
+        self.assertEqual(self._git("show", "main:CLAUDE.md"),
+                         b"tracked original 2")
         self.assertEqual((
             self.root / ".rtree/.misc/.skill/AGENTS.md").read_bytes(),
                          b"tracked original")
@@ -453,6 +456,12 @@ class EngineTests(unittest.TestCase):
         self._git("add", "product.txt")
         self._git("commit", "-m", "product baseline")
         self.assertTrue(rtree_apply(self.root)["ok"])
+        manifest_path = self.root / MANIFEST_PATH
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest.pop("git_model")
+        manifest.pop("publish_branch")
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        self._git("branch", "-D", "repo-publish")
         self._write(".rtree/.scratch/debug.md", "do not snapshot")
         self._write(".rtree/.misc/业务 空格.md", "keep")
         self._write("staged.txt", "staged unrelated")

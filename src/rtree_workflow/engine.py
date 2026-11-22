@@ -4,9 +4,9 @@ import json
 import os
 import stat
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from typing import Any
 
-from . import _markdown
+from . import _markdown, git_ops
 from ._files import (
     documents,
     files_under,
@@ -20,26 +20,29 @@ from .detector import detect, project_root
 from .git_ops import (
     assert_git_root,
     current_branch,
-    ensure_workflow_branch,
     find_ancestor_git_root,
     hook_digests,
     hooks_directory,
-    init_main,
     install_hooks,
     plan_hooks,
     ref_commit,
     snapshot_to_workflow_branch,
 )
 from .models import (
+    GIT_MODEL_V1,
+    GIT_MODEL_V2,
     HOOK_NAMES,
     LINE_LIMITS,
     MANIFEST_PATH,
+    PUBLISH_BRANCH,
+    PUBLISH_REF,
     REQUIRED_FILES,
     SKILL_DIR,
     TEMPLATE_VERSION,
     WORKFLOW_BRANCH,
     WORKFLOW_REF,
     Manifest,
+    ManifestData,
     Migration,
     Mode,
     ProjectFacts,
@@ -49,9 +52,23 @@ from .models import (
 SNAPSHOT_MESSAGE = "chore(rtree): snapshot workflow metadata"
 
 _Result = dict[str, Any]
-_T = TypeVar("_T")
 _ERRORS = (OSError, UnicodeError, WorkflowError, ValueError)
 _DRAFTS = (".scratch", ".misc", ".git")
+_SCRATCH_IGNORE = ".rtree/.scratch/.gitignore"
+_TOPIC_PREFIXES = ("feat/", "fix/", "refactor/", "hotfix/")
+_METADATA_PATHS = ("AGENTS.md", ".rtree")
+_V1_TEMPLATE_VERSION = "1.0.0"
+_V1_AGENTS_HASH = (
+    "4356d7c0dd2a5d351287fd58c531c62bfae474116df5a04cdb660fea583edc61"
+)
+_V1_HOOK_HASHES = {
+    "pre-merge-commit": (
+        "7697984e899ed80b338d5a9e2664dd7acda552c236384f7cd2aaca47fa012ae6"
+    ),
+    "pre-push": (
+        "65cd47617406123b9feea731adb259a62d28a2d65aff88caea5650b84277ba04"
+    ),
+}
 
 
 def _manifest(root: Path) -> tuple[_Result, str]:
@@ -97,32 +114,48 @@ def _migration_history(value: Any) -> list[Migration]:
     return history
 
 
+def _git_model(manifest: _Result) -> str:
+    model = manifest.get("git_model", GIT_MODEL_V1)
+    if model not in (GIT_MODEL_V1, GIT_MODEL_V2):
+        raise WorkflowError(f"清单中的 Git 模型无效：{model!r}")
+    return model
+
+
+def _template_hashes() -> dict[str, str]:
+    return {
+        name: sha256(file.read_bytes()) for name, file in documents().items()
+    }
+
+
 def _manifest_data(
     previous: _Result,
     hooks: dict[str, str],
     *,
+    git_model: str = GIT_MODEL_V2,
     migrations: list[Migration] | None = None,
     managed_agents: bool | None = None,
-) -> Manifest:
+) -> ManifestData:
     records = _migration_history(previous.get("migrated_rules"))
     for migration in migrations or []:
-        if not any(item["source"] == migration["source"] and
-                   item["sha256"] == migration["sha256"] for item in records):
+        if not any(
+            item["source"] == migration["source"]
+            and item["sha256"] == migration["sha256"]
+            for item in records
+        ):
             records.append(migration)
-    return {
-        "template_version": TEMPLATE_VERSION,
-        "branch": WORKFLOW_BRANCH,
-        "hooks_sha256": hooks,
-        "migrated_rules": records,
-        "managed_agents": (
+    return Manifest(
+        template_version=TEMPLATE_VERSION,
+        branch=WORKFLOW_BRANCH,
+        hooks_sha256=hooks,
+        migrated_rules=records,
+        managed_agents=(
             previous.get("managed_agents") is True
             if managed_agents is None else managed_agents
         ),
-        "templates_sha256": {
-            name: sha256(file.read_bytes()) for name,
-            file in documents().items()
-        },
-    }
+        templates_sha256=_template_hashes(),
+        git_model=git_model,
+        publish_branch=PUBLISH_BRANCH if git_model == GIT_MODEL_V2 else "",
+    ).to_dict()
 
 
 def _json_bytes(value: object) -> bytes:
@@ -152,6 +185,9 @@ def _inspect(root: Path) -> _Result:
         meta = [(file.relative_to(root).as_posix(), sha256(file.read_bytes()))
                 for file in files_under(metadata, skip=(".scratch", ".git"))]
     manifest, state = _manifest(root)
+    model = _git_model(manifest) if state == "present" else None
+    publish_head: str | None = None
+    private_remotes: list[str] = []
     git: _Result = {
         "branch": None,
         "head": None,
@@ -163,11 +199,15 @@ def _inspect(root: Path) -> _Result:
     if facts.state == "GitRepo":
         assert_git_root(root)
         workflow_head = ref_commit(root, WORKFLOW_REF)
+        publish_head = ref_commit(root, PUBLISH_REF)
+        private_remotes = git_ops.get_private_backup_remotes(root)
         git.update(
             branch=current_branch(root),
             head=ref_commit(root, "HEAD"),
             workflow_branch_exists=workflow_head is not None,
             workflow_head=workflow_head,
+            publish_branch_exists=publish_head is not None,
+            publish_head=publish_head,
             hooks_sha256=hook_digests(root),
             hooks_path=str(hooks_directory(root)),
         )
@@ -180,14 +220,18 @@ def _inspect(root: Path) -> _Result:
     canonical_hooks = {
         name: sha256(content) for name, content in hook_templates().items()
     } if facts.state == "GitRepo" else {}
-    expected = dict(_manifest_data({}, canonical_hooks))
-    compared = (
-        "template_version", "branch", "hooks_sha256", "templates_sha256"
-    )
+    expected = {
+        "template_version": TEMPLATE_VERSION,
+        "branch": WORKFLOW_BRANCH,
+        "hooks_sha256": canonical_hooks,
+        "templates_sha256": _template_hashes(),
+        "git_model": model,
+        "publish_branch": PUBLISH_BRANCH if model == GIT_MODEL_V2 else "",
+    }
     current = (
         state == "present"
         and git["hooks_sha256"] == canonical_hooks
-        and all(manifest.get(key) == expected[key] for key in compared)
+        and all(manifest.get(key) == value for key, value in expected.items())
     )
     return {
         "ok": True,
@@ -198,6 +242,13 @@ def _inspect(root: Path) -> _Result:
         "rules": facts.rules,
         "is_spec_repository": _is_spec_repository(root),
         "git": git,
+        "git_model": model,
+        "publish_branch": {
+            "name": PUBLISH_BRANCH,
+            "exists": publish_head is not None,
+            "oid": publish_head,
+        },
+        "private_backup_remotes": private_remotes,
         "rtree": {
             "exists": metadata.is_dir(),
             "files": len(meta),
@@ -291,8 +342,10 @@ def _proposal(root: Path, mode: Mode) -> _Result:
             hooks = list(hook_changes)
         except WorkflowError as exc:
             conflicts.append(str(exc))
+        if status["git_model"] == GIT_MODEL_V1:
+            conflicts.append("已初始化为 v1；请显式升级至 v2 后再初始化。")
         if status["git"]["head"] is None:
-            warnings.append("已有仓库没有首提交，不创建或改写 Git 基线。")
+            warnings.append("已有仓库没有首提交；初始化将创建共享空根提交。")
     elif ancestor_root is not None:
         git_init = "blocked_nested_git"
         warnings.append(
@@ -302,8 +355,8 @@ def _proposal(root: Path, mode: Mode) -> _Result:
         )
     else:
         git_init = (
-            "empty_main" if status["state"] == "Empty"
-            else "empty_main_after_confirmation"
+            "empty_v2" if status["state"] == "Empty"
+            else "empty_v2_after_confirmation"
         )
         hooks = list(HOOK_NAMES)
         if status["state"] == "LocalCodeNoGit":
@@ -333,11 +386,61 @@ def rtree_plan(path: str | Path, mode: Mode = "takeover") -> _Result:
         return _failure(exc)
 
 
-def _record(changes: list[str], name: str, operation: Callable[[], _T]) -> _T:
-    result = operation()
-    if result:
-        changes.append(name)
-    return result
+def _git_project_root(path: Path | str) -> Path:
+    root = project_root(path)
+    if not local_path(root, ".git").exists():
+        raise WorkflowError(f"目标不是 Git 工作区根目录：{root}")
+    assert_git_root(root)
+    return root
+
+
+def publish(
+    root: Path | str,
+    *,
+    source: str | None = None,
+    version: str | None = None,
+    upstream_commit: str | None = None,
+    strategy: str = "ff_only",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Publish the product tree and optional version tags on the clean line."""
+    try:
+        path = _git_project_root(root)
+        manifest, state = _manifest(path)
+        if state == "invalid":
+            raise WorkflowError(f"清单无效，请先检查或升级：{MANIFEST_PATH}")
+        if (state == "present" and _git_model(manifest) == GIT_MODEL_V1
+                or ref_commit(path, PUBLISH_REF) is None):
+            raise WorkflowError(f"请先升级至 v2 并建立 {PUBLISH_BRANCH} 分支。")
+        return git_ops.publish_clean_tree(
+            path,
+            source=source,
+            version=version,
+            upstream_commit=upstream_commit,
+            strategy=strategy,
+            dry_run=dry_run,
+        )
+    except _ERRORS as exc:
+        return _failure(exc)
+
+
+def archive_branch(
+    root: Path | str,
+    *,
+    branch: str,
+    merge_commit: str,
+    confirmed: bool = False,
+) -> dict[str, Any]:
+    """Archive and delete an integrated branch after explicit confirmation."""
+    try:
+        return git_ops.archive_branch(
+            _git_project_root(root),
+            branch=branch,
+            merge_commit=merge_commit,
+            confirmed=confirmed,
+        )
+    except _ERRORS as exc:
+        return _failure(exc)
 
 
 def _semantic_todos(root: Path, facts: ProjectFacts) -> list[dict[str, str]]:
@@ -390,6 +493,8 @@ def rtree_apply(
         if not plan["ok"]:
             raise WorkflowError("存在初始化冲突，请先检查 plan.conflicts。")
         state = plan["state"]
+        if init_git and plan["git_init"] == "blocked_nested_git":
+            raise WorkflowError("目标位于已有 Git 仓库，拒绝嵌套建仓。")
         initialize = init_git and (state == "Empty" or (
             state == "LocalCodeNoGit" and confirmed
         ))
@@ -397,14 +502,28 @@ def rtree_apply(
             raise WorkflowError("目标状态已变化，请重新生成提案。")
         facts = detect(root)
         previous, _ = _manifest(root)
-        if initialize:
-            init_main(root)
-            changed.append("git:init:main")
         git_repo = initialize or state == "GitRepo"
+        if initialize or (
+            state == "GitRepo" and (
+                _git_model(previous) != GIT_MODEL_V2
+                or ref_commit(root, WORKFLOW_REF) is None
+                or ref_commit(root, PUBLISH_REF) is None
+            )
+        ):
+            old_refs = {ref: ref_commit(root, ref) for ref in (
+                WORKFLOW_REF, PUBLISH_REF
+            )} if not initialize else {}
+            bootstrap = git_ops.init_v2_repo(root)
+            if not bootstrap["ok"]:
+                raise WorkflowError(str(bootstrap["error"]))
+            if initialize:
+                changed.append("git:init:v2")
+            for name, ref in ((WORKFLOW_BRANCH, WORKFLOW_REF),
+                              (PUBLISH_BRANCH, PUBLISH_REF)):
+                if old_refs.get(ref) is None:
+                    changed.append(f"git:branch:{name}")
         if git_repo:
             directory, hooks = plan_hooks(root, {})
-            _record(changed, f"git:branch:{WORKFLOW_BRANCH}",
-                    lambda: ensure_workflow_branch(root))
         for migration in plan["migrations"]:
             source = local_path(root, migration["source"])
             archive = local_path(root, migration["destination"])
@@ -435,9 +554,13 @@ def rtree_apply(
                 directory, hooks
             ))
             hook_status = hook_digests(root)
-        manifest = _manifest_data(previous, hook_status,
-                                  migrations=plan["migrations"],
-                                  managed_agents=managed)
+        manifest = _manifest_data(
+            previous,
+            hook_status,
+            git_model=GIT_MODEL_V2,
+            migrations=plan["migrations"],
+            managed_agents=managed,
+        )
         if write_bytes(local_path(root, MANIFEST_PATH), _json_bytes(manifest)):
             changed.append(MANIFEST_PATH)
         todo = _semantic_todos(root, facts)
@@ -449,21 +572,30 @@ def rtree_apply(
                 "needs_confirmation": False}
 
 
-def _validate_manifest(root: Path, hooks: dict[str, str]) -> list[str]:
-    manifest, status = _manifest(root)
+def _validate_manifest(
+    root: Path, hooks: dict[str, str], manifest: _Result, status: str,
+    model: str,
+) -> list[str]:
     if status in ("missing", "invalid"):
         label = "缺失" if status == "missing" else "无效"
         return [f"{label}模板指纹清单：{MANIFEST_PATH}"]
     errors: list[str] = []
-    if manifest.get("template_version") != TEMPLATE_VERSION:
+    version = manifest.get("template_version")
+    legacy_templates = model == GIT_MODEL_V1 and version == _V1_TEMPLATE_VERSION
+    if version != TEMPLATE_VERSION and not legacy_templates:
         errors.append(f"模板版本过期：{MANIFEST_PATH}，应为 {TEMPLATE_VERSION}")
     if manifest.get("branch") != WORKFLOW_BRANCH:
         errors.append(f"清单分支漂移：{MANIFEST_PATH}，应为 {WORKFLOW_BRANCH}")
+    if model == GIT_MODEL_V2 and manifest.get("publish_branch") != PUBLISH_BRANCH:
+        errors.append(f"清单发布分支漂移：{MANIFEST_PATH}，应为 {PUBLISH_BRANCH}")
     if manifest.get("hooks_sha256") != hooks:
         errors.append(f"清单中的 Git 钩子 SHA256 与实际文件不一致：{MANIFEST_PATH}")
-    if "templates_sha256" in manifest:
-        expected = _manifest_data({}, {})["templates_sha256"]
-        if manifest["templates_sha256"] != expected:
+    if "templates_sha256" in manifest or model == GIT_MODEL_V2:
+        expected = _template_hashes()
+        if legacy_templates:
+            expected.pop(_SCRATCH_IGNORE, None)
+            expected["AGENTS.md"] = _V1_AGENTS_HASH
+        if manifest.get("templates_sha256") != expected:
             errors.append(f"模板 SHA256 已过期：{MANIFEST_PATH}")
     migrations = manifest.get("migrated_rules")
     if not isinstance(migrations, list):
@@ -481,7 +613,9 @@ def _validate_manifest(root: Path, hooks: dict[str, str]) -> list[str]:
     return errors
 
 
-def _check_documents(root: Path, errors: list[str], metrics: _Result) -> None:
+def _check_documents(
+    root: Path, errors: list[str], metrics: _Result, *, git_model: str,
+) -> None:
     candidates: list[Path] = []
     for name in REQUIRED_FILES:
         path = local_path(root, name)
@@ -511,11 +645,36 @@ def _check_documents(root: Path, errors: list[str], metrics: _Result) -> None:
         for line, token in _markdown.placeholders(text):
             errors.append(f"{name}:{line} 未替换占位符：{token}")
         if name == "AGENTS.md":
-            labels = {"legacy_rules_section": "含旧「R-Tree 核心工作流铁律」章节",
-                      "missing_misc_route": "缺少 .rtree/.misc/ 路由",
-                      "legacy_workflow_branch": "含旧 workflow 分支引用"}
-            errors.extend(f"AGENTS.md {labels[code]}"
-                          for code in _markdown.agents_drift(text))
+            labels = {
+                "legacy_rules_section": "含旧「R-Tree 核心工作流铁律」章节",
+                "missing_misc_route": "缺少 .rtree/.misc/ 路由",
+                "legacy_workflow_branch": "含旧 workflow 分支引用或 Git 规范",
+            }
+            drift = _markdown.agents_drift(text)
+            if git_model == GIT_MODEL_V1 and not any(
+                _markdown._branch_line(line) != line
+                for _, line, commands in _markdown._entry_lines(text)
+                if not commands
+            ):
+                drift = [code for code in drift if code != "legacy_workflow_branch"]
+            errors.extend(f"AGENTS.md {labels[code]}" for code in drift)
+
+
+def _publish_gate_errors(root: Path, oid: str) -> list[str]:
+    errors: list[str] = []
+    for label, probe in (
+        ("尖端文件树", git_ops.tree_contains_workflow_metadata),
+        ("提交历史", git_ops.history_contains_workflow_metadata),
+    ):
+        try:
+            forbidden = probe(root, oid)
+        except _ERRORS as exc:
+            errors.append(f"{PUBLISH_BRANCH} {label}无法校验：{exc}")
+        else:
+            if forbidden:
+                paths = ", ".join(forbidden)
+                errors.append(f"{PUBLISH_BRANCH} {label}含工作流元数据：{paths}")
+    return errors
 
 
 def rtree_validate(path: str | Path) -> _Result:
@@ -526,35 +685,69 @@ def rtree_validate(path: str | Path) -> _Result:
     metrics: _Result = {"line_counts": {}, "line_limits": LINE_LIMITS.copy()}
     try:
         root = project_root(path)
-        _check_documents(root, errors, metrics)
+        manifest, status = _manifest(root)
+        model = _git_model(manifest) if status == "present" else None
+        spec = _is_spec_repository(root)
+        if model == GIT_MODEL_V1:
+            info.append("当前为 v1 Git 模型，可显式升级至 v2。")
+        if spec:
+            info.append("规范母库例外：允许追踪元数据，仍检查钩子和模板漂移。")
+        # With no valid manifest, still report current Markdown and hook drift.
+        effective_model = model or GIT_MODEL_V2
+        _check_documents(root, errors, metrics, git_model=effective_model)
         facts = detect(root)
         hooks: dict[str, str] = {}
+        if model == GIT_MODEL_V2:
+            if not local_path(root, _SCRATCH_IGNORE).is_file():
+                errors.append(f"缺少受管资产：{_SCRATCH_IGNORE}")
         if facts.state == "GitRepo":
             assert_git_root(root)
             hooks = hook_digests(root)
-            expected = hook_templates()
+            expected = {
+                name: sha256(content) for name, content in hook_templates().items()
+            }
+            if model == GIT_MODEL_V1:
+                for name, digest in _V1_HOOK_HASHES.items():
+                    if hooks.get(name) == digest:
+                        expected[name] = digest
             directory = hooks_directory(root)
             for name in HOOK_NAMES:
                 if name not in hooks:
                     errors.append(f"缺少 Git 钩子或钩子不是普通文件：{name}")
-                elif hooks[name] != sha256(expected[name]):
+                elif hooks[name] != expected[name]:
                     errors.append(f"Git 钩子 SHA256 漂移：{name}")
                 elif os.name != "nt" and not (
                     (directory / name).stat().st_mode & stat.S_IXUSR
                 ):
                     errors.append(f"Git 钩子没有可执行权限：{name}")
             if ref_commit(root, WORKFLOW_REF) is None:
-                warnings.append(f"尚无 {WORKFLOW_BRANCH} 工作流分支。")
-            if not _is_spec_repository(root) and any(
+                if model == GIT_MODEL_V2:
+                    errors.append(f"缺少研发分支：{WORKFLOW_BRANCH}")
+                else:
+                    warnings.append(f"尚无 {WORKFLOW_BRANCH} 工作流分支。")
+            if model == GIT_MODEL_V2:
+                publish_oid = ref_commit(root, PUBLISH_REF)
+                if publish_oid is None:
+                    errors.append(f"缺少发布分支：{PUBLISH_BRANCH}")
+                else:
+                    errors.extend(_publish_gate_errors(root, publish_oid))
+            branch = current_branch(root)
+            workflow_checkout = branch == WORKFLOW_BRANCH or (
+                model == GIT_MODEL_V2 and branch is not None
+                and branch.startswith(_TOPIC_PREFIXES)
+            )
+            if not (spec or workflow_checkout) and any(
                 rule["path"] == "AGENTS.md" and rule["tracked"]
                 for rule in facts.rules
-            ) and current_branch(root) != WORKFLOW_BRANCH:
+            ):
                 warnings.append("AGENTS.md 已在当前分支跟踪；请核实隔离历史。")
+        elif model == GIT_MODEL_V2 and manifest.get("hooks_sha256"):
+            errors.append(
+                f"非 Git 仓库，无法校验 {WORKFLOW_BRANCH} 与 {PUBLISH_BRANCH}。"
+            )
         else:
             warnings.append("非 Git 仓库，跳过双钩子校验。")
-        if _is_spec_repository(root):
-            info.append("规范母库例外：允许追踪元数据，仍检查钩子和模板漂移。")
-        errors.extend(_validate_manifest(root, hooks))
+        errors.extend(_validate_manifest(root, hooks, manifest, status, effective_model))
         metrics["hooks_sha256"] = hooks
     except _ERRORS as exc:
         errors.append(str(exc))
@@ -567,25 +760,79 @@ def rtree_validate(path: str | Path) -> _Result:
     }
 
 
+def _migration_base(
+    root: Path, workflow_oid: str | None, publish_oid: str | None,
+) -> str:
+    base = next((oid for ref in ("refs/heads/main", "refs/heads/master", "HEAD")
+                 if (oid := ref_commit(root, ref)) is not None), None)
+    if base is None:
+        raise WorkflowError("缺少可用于 v2 迁移的业务基线提交。")
+    target = publish_oid or base
+    gate_errors = _publish_gate_errors(root, target)
+    if gate_errors:
+        raise WorkflowError("；".join(gate_errors))
+    for label, oid in (("业务基线", base), (WORKFLOW_BRANCH, workflow_oid)):
+        if oid is None:
+            continue
+        check = git_ops.git_result(root, "merge-base", oid, target)
+        if check.returncode == 1:
+            raise WorkflowError(f"{label}与发布分支没有共同祖先，拒绝迁移。")
+        if check.returncode != 0:
+            raise WorkflowError(check.stderr.decode("utf-8", errors="replace").strip())
+    return target
+
+
 def rtree_upgrade(
-    path: str | Path, dry_run: bool = False, upgrade_root_agents: bool = False
+    path: str | Path,
+    dry_run: bool = False,
+    upgrade_root_agents: bool = False,
+    *,
+    migrate_to_v2: bool = False,
 ) -> _Result:
-    """Refresh managed hooks and manifest; optionally patch legacy AGENTS."""
+    """Refresh managed assets and optionally migrate the old Git model."""
     changed: list[str] = []
     try:
         root = project_root(path)
         facts = detect(root)
-        previous, _ = _manifest(root)
+        previous, status = _manifest(root)
         hooks: dict[str, bytes] = {}
         hashes: dict[str, str] = {}
         git_repo = facts.state == "GitRepo"
+        workflow_oid: str | None = None
+        publish_oid: str | None = None
         if git_repo:
             assert_git_root(root)
+            workflow_oid = ref_commit(root, WORKFLOW_REF)
+            publish_oid = ref_commit(root, PUBLISH_REF)
             directory, hooks = plan_hooks(
-                root, _hashes(previous.get("hooks_sha256")), upgrade=True
+                root,
+                {**_V1_HOOK_HASHES, **_hashes(previous.get("hooks_sha256"))},
+                upgrade=True,
             )
-            hashes = {name: sha256(data) for name,
-                data in hook_templates().items()}
+            hashes = {
+                name: sha256(data) for name, data in hook_templates().items()
+            }
+        if status == "present":
+            model = _git_model(previous)
+        elif workflow_oid and publish_oid:
+            model = GIT_MODEL_V2
+        else:
+            model = GIT_MODEL_V1
+        base = None
+        branch_changes: list[str] = []
+        if migrate_to_v2 and model != GIT_MODEL_V2:
+            if not git_repo:
+                raise WorkflowError("迁移至 v2 需要现有 Git 工作区。")
+            base = _migration_base(root, workflow_oid, publish_oid)
+            if workflow_oid is None:
+                branch_changes.append(f"git:branch:{WORKFLOW_BRANCH}")
+            if publish_oid is None:
+                branch_changes.append(f"git:branch:{PUBLISH_BRANCH}")
+            model = GIT_MODEL_V2
+        scratch = local_path(root, _SCRATCH_IGNORE)
+        if scratch.exists() and not scratch.is_file():
+            raise WorkflowError(f"受管资产路径不是普通文件：{_SCRATCH_IGNORE}")
+        scratch_data = None if scratch.exists() else documents()[_SCRATCH_IGNORE].read_bytes()
         agents = local_path(root, "AGENTS.md")
         patch: bytes | None = None
         if upgrade_root_agents and agents.is_file():
@@ -597,19 +844,31 @@ def rtree_upgrade(
             next_text = _markdown.upgrade_agents(text, canonical)
             if next_text != text:
                 patch = bom + next_text.encode("utf-8")
-        manifest = _manifest_data(previous, hashes)
+        manifest = _manifest_data(previous, hashes, git_model=model)
         data = _json_bytes(manifest)
         destination = local_path(root, MANIFEST_PATH)
-        proposed = [f"git:hook:{hook}" for hook in hooks]
+        proposed = [*branch_changes, *(f"git:hook:{hook}" for hook in hooks)]
+        if scratch_data is not None:
+            proposed.append(_SCRATCH_IGNORE)
         if patch is not None:
             proposed.append("AGENTS.md")
         if not destination.is_file() or destination.read_bytes() != data:
             proposed.append(MANIFEST_PATH)
         if not dry_run:
+            if base is not None and branch_changes:
+                if workflow_oid is None:
+                    bootstrap = git_ops.init_v2_repo(root, base_commit=base)
+                    if not bootstrap["ok"]:
+                        raise WorkflowError(str(bootstrap["error"]))
+                elif publish_oid is None:
+                    git_ops.git(root, "branch", "--no-track", PUBLISH_BRANCH, base)
+                changed.extend(branch_changes)
             if git_repo:
                 changed.extend(f"git:hook:{name}" for name in install_hooks(
                     directory, hooks
                 ))
+            if scratch_data is not None and write_bytes(scratch, scratch_data):
+                changed.append(_SCRATCH_IGNORE)
             if patch is not None and write_bytes(agents, patch):
                 changed.append("AGENTS.md")
             if write_bytes(destination, data):
@@ -620,16 +879,72 @@ def rtree_upgrade(
         return {**_failure(exc), "dry_run": dry_run, "changed": changed}
 
 
+def _snapshot_v2(
+    root: Path, branch: str, message: str,
+) -> tuple[str, bool, list[str]]:
+    head = ref_commit(root, "HEAD")
+    if head is None:
+        raise WorkflowError("Git 仓库没有可作为快照基线的提交。")
+    agents = local_path(root, "AGENTS.md")
+    metadata = local_path(root, ".rtree")
+    if not agents.is_file() or not metadata.is_dir():
+        raise WorkflowError("缺少 AGENTS.md 或 .rtree/，不能创建完整快照。")
+    git_ops.git(root, "add", "--all", "--", *_METADATA_PATHS)
+    diff = git_ops.git_result(
+        root, "diff", "--cached", "--quiet", head, "--", *_METADATA_PATHS
+    )
+    if diff.returncode not in (0, 1):
+        detail = diff.stderr.decode("utf-8", errors="replace").strip()
+        raise WorkflowError(detail or f"无法检查 {branch} 的快照差异。")
+    changed = diff.returncode == 1
+    commit = head
+    if changed:
+        # Leave other staged paths out of the snapshot commit.
+        git_ops.git(
+            root, *git_ops._identity_config(root),
+            "-c", "commit.gpgsign=false", "commit", "--only", "-F", "-",
+            "--", *_METADATA_PATHS, data=message.encode("utf-8"),
+        )
+        next_head = ref_commit(root, "HEAD")
+        if next_head is None:
+            raise WorkflowError("无法读取新快照提交。")
+        commit = next_head
+    records = git_ops.git(
+        root, "ls-tree", "-r", "--name-only", "-z", commit,
+        "--", *_METADATA_PATHS,
+    )
+    files = [os.fsdecode(name) for name in records.split(b"\0") if name]
+    return commit, changed, files
+
+
 def rtree_snapshot(
     path: str | Path, message: str = SNAPSHOT_MESSAGE
 ) -> _Result:
-    """Commit only metadata changes to the dedicated branch using plumbing."""
+    """Commit workflow metadata on the appropriate development branch."""
     try:
-        root = project_root(path)
+        root = _git_project_root(path)
         if not message.strip():
             raise WorkflowError("快照提交消息不能为空。")
-        commit, changed, names = snapshot_to_workflow_branch(root, message)
-        return {"ok": True, "branch": WORKFLOW_BRANCH, "commit": commit,
+        manifest, status = _manifest(root)
+        if status == "invalid":
+            raise WorkflowError(f"清单无效，请先检查或升级：{MANIFEST_PATH}")
+        is_v2 = _git_model(manifest) == GIT_MODEL_V2 or (
+            status == "missing" and ref_commit(root, PUBLISH_REF) is not None
+        )
+        if is_v2:
+            branch = current_branch(root)
+            if branch is None or not (
+                branch == WORKFLOW_BRANCH or branch.startswith(_TOPIC_PREFIXES)
+            ):
+                raise WorkflowError(
+                    f"禁止在 {branch or 'detached HEAD'} 上提交工作流快照；"
+                    "请切换到研发主线或短期工作分支。"
+                )
+            commit, changed, names = _snapshot_v2(root, branch, message)
+        else:
+            branch = WORKFLOW_BRANCH
+            commit, changed, names = snapshot_to_workflow_branch(root, message)
+        return {"ok": True, "branch": branch, "commit": commit,
                 "changed": changed, "files": names}
     except _ERRORS as exc:
         return _failure(exc)

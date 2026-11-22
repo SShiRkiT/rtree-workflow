@@ -1,6 +1,6 @@
 # rtree-workflow 当前状态
 
-**当前焦点：** M02 交付及规范母库严格零警告验收已完成；下一阶段待定。
+**当前焦点：** M03（ADR-0005 v2 分支与纯净发布架构）已落地并迁入 v2 双常驻分支，正式发布 `v2.0.0`（`repo-publish` 与 `release-base/v2.0.0`）。
 
 **状态标记：** `[ ]` 待办，`[>]` 进行中，`[x]` 阶段已定稿或子项已交付（子项交付不等于阶段通过用户验收）。
 
@@ -14,8 +14,12 @@
   - `[x]` **架构选型**：采用 Python 核心、stdio MCP 与薄 Skill。｜[ADR-0004](<.decisions-files/0004-m02-mcp-hybrid-architecture.md>)
   - `[x]` **实现与契约**：交付核心、CLI、六个 MCP 工具及薄 Skill；工作流分支名统一为 `rtree-workflow`，保留双钩子。
   - `[x]` **母库热升级与回归**：升级前校验 → 预览 → 更新根入口、钩子、清单 → 升级后校验；原有错误全部消除，自动化复测 15/15。
+- `[x]` **M03：v2 分支与纯净发布架构**｜已完成并发布 `v2.0.0`｜[阶段详档](<.state-files/M03-v2-branch-and-publish/_stage.md>)
+  - `[x]` **01-git-primitives-and-hooks**：落地 `init_v2_repo`、`publish_clean_tree`、`archive_branch` 及 v2 `pre-merge-commit` / `pre-push`，单测已验收。｜[任务详档](<.state-files/M03-v2-branch-and-publish/01-git-primitives-and-hooks.md>)
+  - `[x]` **02-templates-engine-and-protocol**：落地 `.scratch/.gitignore`、v2 入口模板、引擎与隔离校验、CLI（`publish`/`archive-branch`）、MCP（`rtree_publish`/`rtree_archive_branch`）及仓内 Skill，全量单测 73/73 通过。｜[任务详档](<.state-files/M03-v2-branch-and-publish/02-templates-engine-and-protocol.md>)
+  - `[x]` **批次 3B/3C 收尾**：母库文档、旧 ADR 状态、`rtree_validate` 零警告终验、受管指纹刷新、本机 Skill 同步及 `v2.0.0` 成对 Tag 已完成。
 
 ## 基线与下一步
 
-- 已建立三分支基线：`main` 仅跟踪项目本体，`rtree-workflow` 仅跟踪工作流元数据，`full-main` 保留完整母库工作区。回退点为 `main` 的空首提交 `08bdc0c`。
-- 规范母库例外已归入校验结果的 `info`，不计入 `warnings`；钩子和模板漂移检查继续生效。下一阶段待定。
+- **回退基线：** M02 基线 `08bdc0c`（`main` 空首提交）；M03 基线提交 `2cd6f6bd`（完整提交 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`），已由 v2 双常驻分支承载。
+- **完成状态：** `rtree-workflow` 与 `repo-publish` 已建立，`v2.0.0` 与 `release-base/v2.0.0` 已成对生成，终验与远端同步按发布记录完成。
