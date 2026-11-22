@@ -6,7 +6,15 @@ from typing import Literal, TypedDict
 
 WORKFLOW_BRANCH = "rtree-workflow"
 WORKFLOW_REF = f"refs/heads/{WORKFLOW_BRANCH}"
-TEMPLATE_VERSION = "1.0.0"
+PUBLISH_BRANCH = "repo-publish"
+PUBLISH_REF = f"refs/heads/{PUBLISH_BRANCH}"
+GIT_MODEL_V1 = "v1"
+GIT_MODEL_V2 = "v2"
+TEMPLATE_VERSION = "2.0.0"
+ARCHIVE_TAG_PREFIX = "archive/"
+RELEASE_BASE_TAG_PREFIX = "release-base/"
+PRIVATE_BACKUP_REMOTE_CONFIG = "rtree.privateBackupRemote"
+RTREE_SOURCE_TRAILER = "Rtree-Source"
 MANIFEST_PATH = ".rtree/.manifest.json"
 SKILL_DIR = ".rtree/.misc/.skill"
 HOOK_NAMES = ("pre-merge-commit", "pre-push")
@@ -58,7 +66,24 @@ class Migration(TypedDict):
     sha256: str
 
 
-class Manifest(TypedDict):
+class _ManifestGitFields(TypedDict, total=False):
+    git_model: str
+    publish_branch: str | None
+
+
+class ManifestData(_ManifestGitFields):
+    """Serialized manifest fields, including legacy dictionaries."""
+
+    template_version: str
+    branch: str
+    hooks_sha256: dict[str, str]
+    migrated_rules: list[Migration]
+    managed_agents: bool
+    templates_sha256: dict[str, str]
+
+
+@dataclass
+class Manifest:
     """Installed version and fingerprints; no timestamps or absolute paths."""
 
     template_version: str
@@ -67,6 +92,39 @@ class Manifest(TypedDict):
     migrated_rules: list[Migration]
     managed_agents: bool
     templates_sha256: dict[str, str]
+    git_model: str = GIT_MODEL_V2
+    publish_branch: str = PUBLISH_BRANCH
+
+    def to_dict(self) -> ManifestData:
+        """Return a JSON-ready manifest with an explicit Git model."""
+        return {
+            "template_version": self.template_version,
+            "branch": self.branch,
+            "hooks_sha256": self.hooks_sha256.copy(),
+            "migrated_rules": [item.copy() for item in self.migrated_rules],
+            "managed_agents": self.managed_agents,
+            "templates_sha256": self.templates_sha256.copy(),
+            "git_model": self.git_model,
+            "publish_branch": self.publish_branch,
+        }
+
+    @classmethod
+    def from_dict(cls, data: ManifestData) -> "Manifest":
+        """Read both v2 and pre-Git-model v1 manifests."""
+        template_version = data["template_version"]
+        default_model = GIT_MODEL_V1 if template_version == "1.0.0" else GIT_MODEL_V2
+        git_model = data.get("git_model", default_model)
+        default_publish = "" if git_model == GIT_MODEL_V1 else PUBLISH_BRANCH
+        return cls(
+            template_version=template_version,
+            branch=data["branch"],
+            hooks_sha256=data["hooks_sha256"].copy(),
+            migrated_rules=[item.copy() for item in data["migrated_rules"]],
+            managed_agents=data["managed_agents"],
+            templates_sha256=data["templates_sha256"].copy(),
+            git_model=git_model,
+            publish_branch=data.get("publish_branch", default_publish) or "",
+        )
 
 
 @dataclass(frozen=True)

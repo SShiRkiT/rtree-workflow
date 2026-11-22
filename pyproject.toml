@@ -26,6 +26,9 @@ where = ["src"]
 "share/rtree-workflow/templates/.rtree/.decisions-files" = [
     "templates/.rtree/.decisions-files/*.md.tpl",
 ]
+"share/rtree-workflow/templates/.rtree/.scratch" = [
+    "templates/.rtree/.scratch/.gitignore",
+]
 "share/rtree-workflow/templates/git/hooks" = [
     "templates/git/hooks/pre-merge-commit",
     "templates/git/hooks/pre-push",

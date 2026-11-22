@@ -54,14 +54,27 @@ class ProtocolTests(unittest.TestCase):
         init = replies[0]["result"]
         self.assertEqual(init["protocolVersion"], "2024-11-05")
         self.assertEqual(init["serverInfo"]["name"], "rtree-workflow")
-        tools = {tool["name"]: tool for tool in replies[1]["result"]["tools"]}
+        tool_list = replies[1]["result"]["tools"]
+        self.assertEqual(len(tool_list), 8)
+        tools = {tool["name"]: tool for tool in tool_list}
         self.assertEqual(set(tools), {f"rtree_{name}" for name in (
-            "inspect", "plan", "apply", "validate", "upgrade", "snapshot"
+            "inspect", "plan", "apply", "validate", "upgrade", "snapshot",
+            "publish", "archive_branch",
         )})
         self.assertEqual(tools["rtree_apply"]["inputSchema"]["required"],
-            ["path"])
+                         ["path"])
         self.assertFalse(tools["rtree_apply"]["inputSchema"]["properties"]
                          ["confirmed"]["default"])
+        self.assertEqual(tools["rtree_publish"]["inputSchema"]["required"],
+                         ["path"])
+        self.assertEqual(
+            tools["rtree_archive_branch"]["inputSchema"]["required"],
+            ["path", "branch", "merge_commit"],
+        )
+        self.assertFalse(
+            tools["rtree_archive_branch"]["inputSchema"]["properties"]
+            ["confirmed"]["default"]
+        )
         result = replies[2]["result"]
         self.assertFalse(result["isError"])
         self.assertEqual(result["structuredContent"]["state"], "Empty")

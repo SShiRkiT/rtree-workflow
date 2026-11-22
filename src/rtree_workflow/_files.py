@@ -15,6 +15,7 @@ from .models import COMMAND_PLACEHOLDERS, HOOK_NAMES, CommandMap, WorkflowError
 _SOURCE_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_DATA = "share/rtree-workflow/templates"
 _PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
+_MANAGED_ASSETS = (".rtree/.scratch/.gitignore",)
 
 
 def template_root() -> Path:
@@ -116,7 +117,7 @@ def files_under(root: Path, *, skip: tuple[str, ...] = ()) -> Iterator[Path]:
 
 
 def documents() -> dict[str, Path]:
-    """Map project destinations to their checked-in Markdown templates."""
+    """Map destinations to Markdown templates and explicit managed assets."""
     source = template_root()
     result: dict[str, Path] = {}
     for folder in (source / "root", source / ".rtree"):
@@ -125,6 +126,8 @@ def documents() -> dict[str, Path]:
             if relative.parts[0] == "root":
                 relative = path.relative_to(folder)
             result[relative.as_posix().removesuffix(".tpl")] = path
+    for name in _MANAGED_ASSETS:
+        result[name] = source / name
     return result
 
 

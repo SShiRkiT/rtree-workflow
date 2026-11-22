@@ -6,16 +6,22 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, BinaryIO
 
-from . import engine
+from . import archive_branch, engine, publish
 from .models import TEMPLATE_VERSION
 
 _Json = dict[str, Any]
 _PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
-_PATH = {"type": "string", "minLength": 1,
-         "description": "目标项目根目录 / Target project root directory."}
-_MODE = {"type": "string", "enum": ["takeover", "non_invasive"],
-         "default": "takeover"}
+_PATH = {
+    "type": "string",
+    "minLength": 1,
+    "description": "目标项目根目录 / Target project root directory.",
+}
+_MODE = {
+    "type": "string",
+    "enum": ["takeover", "non_invasive"],
+    "default": "takeover",
+}
 
 
 @dataclass(frozen=True)
@@ -25,34 +31,41 @@ class Tool:
     action: Callable[..., _Json]
     description: str
     properties: dict[str, _Json]
+    required: tuple[str, ...] = ("path",)
 
     def schema(self, name: str) -> _Json:
         """Return the advertised MCP descriptor and argument schema."""
-        return {"name": name, "description": self.description,
-                "inputSchema": {"type": "object",
-                    "properties": self.properties,
-                                "required": ["path"],
-                                "additionalProperties": False}}
+        return {
+            "name": name,
+            "description": self.description,
+            "inputSchema": {
+                "type": "object",
+                "properties": self.properties,
+                "required": list(self.required),
+                "additionalProperties": False,
+            },
+        }
 
 
 _TOOLS = {
     "rtree_inspect": Tool(
         engine.rtree_inspect,
-        "只读检查状态、规则和指纹。 / Inspect project state, rules, and hashes.",
+        "只读检查项目状态和双常驻分支。 / Inspect project and branch state.",
         {"path": _PATH},
     ),
     "rtree_plan": Tool(
         engine.rtree_plan,
-        "只读生成接管计划。 / Preview initialization and rule migration.",
+        "只读预览双常驻分支的初始化或接管。 / "
+        "Preview dual-branch setup and rule migration.",
         {"path": _PATH, "mode": _MODE},
     ),
     "rtree_apply": Tool(
         engine.rtree_apply,
         (
-            "应用提案；存量规则需确认。建议先调用 rtree_plan，"
+            "应用双常驻分支提案；存量规则需确认。先调用 rtree_plan，"
             "原样传入其 fingerprint，不要传空白或占位字符串。 / "
-            "Apply a plan; confirm existing rules first. Call rtree_plan "
-            "first and pass its exact fingerprint, not a blank or placeholder."
+            "Apply a dual-branch plan; confirm existing rules first. Call "
+            "rtree_plan and pass its exact fingerprint, not a placeholder."
         ),
         {
             "path": _PATH,
@@ -72,20 +85,62 @@ _TOOLS = {
     ),
     "rtree_validate": Tool(
         engine.rtree_validate,
-        "只读运行工作流门禁。 / Check workflow integrity and template drift.",
+        "只读校验双常驻分支拓扑、纯净发布和工作流门禁。 / "
+        "Check branch topology, clean publishing, and workflow integrity.",
         {"path": _PATH},
     ),
     "rtree_upgrade": Tool(
         engine.rtree_upgrade,
-        "更新受管钩子和指纹。 / Upgrade managed hooks and fingerprints safely.",
-        {"path": _PATH, "dry_run": {"type": "boolean", "default": False},
-         "upgrade_root_agents": {"type": "boolean", "default": False}},
+        "预览或更新 v2 受管钩子和模板指纹；不改写 Git 历史。 / "
+        "Preview or upgrade v2 hooks and hashes without rewriting history.",
+        {
+            "path": _PATH,
+            "dry_run": {"type": "boolean", "default": False},
+            "upgrade_root_agents": {"type": "boolean", "default": False},
+        },
     ),
     "rtree_snapshot": Tool(
         engine.rtree_snapshot,
-        "免切分支保存快照。 / Commit metadata without switching branches.",
-        {"path": _PATH, "message": {"type": "string", "minLength": 1,
-                                    "default": engine.SNAPSHOT_MESSAGE}},
+        "免切分支保存兼容性元数据快照；不作发布或日常研发留痕。 / "
+        "Snapshot metadata for compatibility, not development or publishing.",
+        {
+            "path": _PATH,
+            "message": {
+                "type": "string",
+                "minLength": 1,
+                "default": engine.SNAPSHOT_MESSAGE,
+            },
+        },
+    ),
+    "rtree_publish": Tool(
+        publish,
+        "免切分支从 rtree-workflow 或授权热修源生成 repo-publish 纯净提交，"
+        "支持成对版本 Tag 和上游纯净合并。 / Publish a filtered development "
+        "or hotfix commit with paired tags and clean upstream merging.",
+        {
+            "path": _PATH,
+            "source": {"type": "string"},
+            "version": {"type": "string"},
+            "upstream_commit": {"type": "string"},
+            "strategy": {
+                "type": "string",
+                "enum": ["ff_only", "allow_clean_merge"],
+                "default": "ff_only",
+            },
+            "dry_run": {"type": "boolean", "default": False},
+        },
+    ),
+    "rtree_archive_branch": Tool(
+        archive_branch,
+        "经人工确认后，在合回提交上创建 archive/<branch> Tag 并原子删除分支。 / "
+        "After confirmation, atomically tag the merge and delete the branch.",
+        {
+            "path": _PATH,
+            "branch": {"type": "string", "minLength": 1},
+            "merge_commit": {"type": "string", "minLength": 1},
+            "confirmed": {"type": "boolean", "default": False},
+        },
+        required=("path", "branch", "merge_commit"),
     ),
 }
 
@@ -104,8 +159,11 @@ def _tool_call(params: _Json) -> _Json:
         raise RpcError(-32602, "未知工具 / Unknown tool")
     tool = _TOOLS[name]
     arguments = params.get("arguments", {})
-    if not isinstance(arguments, dict) or "path" not in arguments:
+    if not isinstance(arguments, dict):
         raise RpcError(-32602, "arguments.path is required")
+    for key in tool.required:
+        if key not in arguments:
+            raise RpcError(-32602, f"arguments.{key} is required")
     for key, value in arguments.items():
         spec = tool.properties.get(key)
         if spec is None:
@@ -118,11 +176,16 @@ def _tool_call(params: _Json) -> _Json:
             raise RpcError(-32602, f"Invalid option for {key}")
         if "minLength" in spec and not value.strip():
             raise RpcError(-32602, f"{key} cannot be empty")
-    result = tool.action(**arguments)
-    return {"content": [{"type": "text",
-                         "text": json.dumps(result, ensure_ascii=False)}],
-            "structuredContent": result,
-            "isError": not result.get("ok", False)}
+    options = {key: value for key, value in arguments.items() if key != "path"}
+    result = tool.action(arguments["path"], **options)
+    return {
+        "content": [{
+            "type": "text",
+            "text": json.dumps(result, ensure_ascii=False),
+        }],
+        "structuredContent": result,
+        "isError": not result.get("ok", False),
+    }
 
 
 def _dispatch(method: str, params: _Json) -> _Json:

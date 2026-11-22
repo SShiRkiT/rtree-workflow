@@ -26,6 +26,192 @@ _MISC = ".rtree/.misc/"
 _COMMAND_SECTION = re.compile(r"命令|\bcommands?\b", re.I)
 _TABLE_CELL = re.compile(r"(?<!\\)\|")
 _PLACEHOLDER = re.compile(r"\{\{[^{}\n]+\}\}")
+_SECTION_NUMBER = re.compile(r"^(?:[一二三四五六七八九十\d]+[、.．]\s*)?")
+_LIST_ITEM = re.compile(r"^\s*[-*+]\s+")
+_GIT_TITLES = {
+    "Git `workflow` 分支隔离",
+    "Git `rtree-workflow` 分支隔离",
+    "Git 客户主线隔离",
+    "Git 分支与纯净发布",
+}
+_SYNC_TITLE = "会话收尾同步门禁（Definition of Done）"
+_LEGACY_GIT = {
+    "- 仅在独立的 `rtree-workflow` 分支跟踪 `AGENTS.md` 与 `.rtree/` 内的工作流元数据，"
+    "禁止混入产品分支或发布到客户远端。",
+    "- 启用 `pre-merge-commit` 和 `pre-push` 硬拦截。前者拒绝包含工作流元数据改动的"
+    "自动合并提交，并拦截 `rtree-workflow` 向 `main`、`master` 或 `release*` 的"
+    "自动合并提交；后者拒绝推送 `rtree-workflow`，并检查待推送提交是否包含工作流元数据。",
+    "- 本地钩子不是权限边界：快进合并及冲突后手动提交不会经过 `pre-merge-commit`。"
+    "客户远端须另启分支保护和服务端路径校验。",
+    "- **独立 `rtree-workflow` 分支 + 双钩子硬拦截**：只在 `rtree-workflow` 跟踪 "
+    "`/AGENTS.md` 与 `/.rtree/` 下的工作流元数据；启用 `pre-merge-commit` 和 "
+    "`pre-push`，在钩子覆盖范围内阻止元数据合入客户主线或推送到客户远端。",
+    "- 本地钩子不是权限边界。检查暂存区、推送目的地和提交范围；团队环境同时启用远端"
+    "分支保护与路径校验。若客户历史已包含工作流文件，停手核实，不擅自重写历史。",
+}
+_LEGACY_SYNC = (
+    "每完成或取消一个功能节点，都必须在阶段 Commit 前同步更新 "
+    "[STATE.md](.rtree/STATE.md) 与对应的 "
+    "`.rtree/.state-files/<stage>/<feature>.md`，"
+    "确保状态一致。完成时记录验收结果；取消时记录原因、是否回退及回退基线，涉及方向"
+    "变更时一并关联 ADR。"
+)
+
+
+def _section_kind(title: str) -> str:
+    title = _SECTION_NUMBER.sub("", title)
+    if title in _GIT_TITLES:
+        return "git"
+    if title == _SYNC_TITLE:
+        return "sync"
+    return ""
+
+
+def _managed_blocks(text: str) -> Iterator[tuple[str, int, int, str]]:
+    """Locate known direct paragraphs while preserving custom subsections."""
+    lines = text.splitlines(keepends=True)
+    active = {
+        index - 1: commands for index, line, commands in _entry_lines(text)
+        if line.strip()
+    }
+    section = ""
+    section_level = 0
+    nested = False
+    index = 0
+    while index < len(lines):
+        if index not in active or active[index]:
+            index += 1
+            continue
+        heading = _HEADING.match(lines[index].rstrip("\r\n"))
+        if heading:
+            level = len(heading[1])
+            if level <= section_level:
+                section = ""
+            kind = _section_kind(heading[2])
+            if kind:
+                section, section_level = kind, level
+                yield section, index, index + 1, lines[index]
+            nested = level > section_level
+            index += 1
+            continue
+        if not section or nested or not lines[index].strip():
+            index += 1
+            continue
+        end = index + 1
+        while end < len(lines):
+            line = lines[end]
+            if (end not in active or active[end] or not line.strip()
+                    or _HEADING.match(line.rstrip("\r\n"))
+                    or _LIST_ITEM.match(line)):
+                break
+            end += 1
+        yield section, index, end, "".join(lines[index:end])
+        index = end
+
+
+def _normalized_block(block: str) -> str:
+    return " ".join(_branch_line(block.strip()).split())
+
+
+def _scratch_route(line: str) -> bool:
+    return bool(line.lstrip().startswith("|") and re.search(
+        r"\]\(<?\.rtree/\.scratch/", line
+    ))
+
+
+def _v2_drift(text: str) -> list[str]:
+    codes: list[str] = []
+    for kind, _, _, block in _managed_blocks(text):
+        heading = _HEADING.match(block.rstrip("\r\n"))
+        if kind == "git" and (
+            (heading and _SECTION_NUMBER.sub("", heading[2])
+             != "Git 分支与纯净发布")
+            or _normalized_block(block) in _LEGACY_GIT
+        ):
+            if "legacy_git_isolation" not in codes:
+                codes.append("legacy_git_isolation")
+        if kind == "sync" and _normalized_block(block) == _LEGACY_SYNC:
+            codes.append("legacy_session_sync")
+    scratch_markers = ("纯文本", ".scratch/.tmp/", ".scratch/.gitignore")
+    if any(
+        _scratch_route(line) and not all(
+            marker in line for marker in scratch_markers
+        )
+        for _, line, commands in _entry_lines(text) if not commands
+    ):
+        codes.append("legacy_scratch_route")
+    return codes
+
+
+def _upgrade_v2(text: str, canonical: str) -> str:
+    changes = _v2_drift(text)
+    if not changes:
+        return text
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    canonical_blocks = list(_managed_blocks(canonical))
+    git_blocks = [
+        block for kind, _, _, block in canonical_blocks if kind == "git"
+    ]
+    sync_blocks = [
+        block for kind, _, _, block in canonical_blocks
+        if kind == "sync" and not _HEADING.match(block.rstrip("\r\n"))
+    ]
+    replacements: dict[int, tuple[int, str]] = {}
+    for kind, start, end, block in _managed_blocks(text):
+        heading = _HEADING.match(block.rstrip("\r\n"))
+        if kind == "git" and "legacy_git_isolation" in changes and git_blocks:
+            if heading:
+                canonical_heading = _HEADING.match(
+                    git_blocks[0].rstrip("\r\n")
+                )
+                assert canonical_heading is not None
+                content = [f"{heading[1]} {canonical_heading[2]}"]
+                content.extend(item.strip() for item in git_blocks[1:])
+                replacements[start] = (
+                    end, (newline * 2).join(content) + newline
+                )
+            elif _normalized_block(block) in _LEGACY_GIT or any(
+                _normalized_block(block) == _normalized_block(item)
+                for item in git_blocks[1:]
+            ):
+                replacements[start] = (end, "")
+        elif kind == "sync" and _normalized_block(block) == _LEGACY_SYNC:
+            if sync_blocks:
+                content = (newline * 2).join(
+                    item.strip() for item in sync_blocks
+                )
+                replacements[start] = (end, content + newline)
+    if "legacy_scratch_route" in changes:
+        route = next(
+            (line for _, line, _ in _entry_lines(canonical)
+             if _scratch_route(line)),
+            "",
+        )
+        if route:
+            for index, line, commands in _entry_lines(text):
+                if not commands and _scratch_route(line):
+                    original = _TABLE_CELL.split(line.strip().strip("|"))
+                    columns = _TABLE_CELL.split(route.strip().strip("|"))
+                    for cell in original[len(columns):]:
+                        if cell.strip() in {
+                            "不提交草稿", "有临时调查才用，不提交草稿"
+                        }:
+                            cell = " 按需 "
+                        columns.append(cell)
+                    replacements[index - 1] = (
+                        index, "|" + "|".join(columns) + "|" + newline
+                    )
+    result: list[str] = []
+    index = 0
+    while index < len(lines):
+        if index in replacements:
+            index, replacement = replacements[index]
+            result.append(replacement)
+        else:
+            result.append(lines[index])
+            index += 1
+    return "".join(result)
 
 
 def _without_comments(text: str) -> str:
@@ -136,16 +322,23 @@ def agents_drift(text: str) -> list[str]:
     if any(_branch_line(line) != line for _, line, commands in lines
            if not commands):
         codes.append("legacy_workflow_branch")
+    # Keep the public drift codes compatible with existing engine labels.
+    if _v2_drift(text) and "legacy_workflow_branch" not in codes:
+        codes.append("legacy_workflow_branch")
     return codes
 
 
 def upgrade_agents(text: str, canonical: str) -> str:
-    """Apply only the three supported, targeted entry-point migrations."""
+    """Migrate known managed blocks while retaining project-owned content."""
+    text = _upgrade_v2(text, canonical)
     changes = agents_drift(text)
     if not changes and text.count(_MISC) < 2:
         return text
     newline = "\r\n" if "\r\n" in text else "\n"
-    active = {index: commands for index, _, commands in _entry_lines(text)}
+    active = {
+        index: commands for index, line, commands in _entry_lines(text)
+        if line.strip()
+    }
     found_route = False
     remove_level = 0
     result: list[str] = []
