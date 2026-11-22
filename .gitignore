@@ -1,0 +1,27 @@
+# 工作流暂存区：只保留空占位文件。
+.rtree/.scratch/*
+!.rtree/.scratch/.gitkeep
+
+# 系统和编辑器临时文件。
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*~
+
+# Python 虚拟环境、字节码、构建产物和工具缓存。
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 本仓库是 rtree-workflow 规范母库：跟踪 AGENTS.md 和 .rtree/ 示例供展示。
+# B/C 端产品仓库不应把以下路径加入共享 .gitignore；默认写入本地 .git/info/exclude：
+#   /AGENTS.md
+#   /.rtree/
+# 如需跟踪工作流历史，改用受 Git 钩子保护的独立 workflow 分支，禁止进入客户主线。

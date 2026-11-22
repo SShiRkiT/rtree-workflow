@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rtree-workflow"
+version = "1.0.0"
+description = "Deterministic R-Tree workflow engine, CLI, and stdio MCP server"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+rtree-workflow = "rtree_workflow.cli:main"
+rtree-mcp = "rtree_workflow.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# Wheel data is built directly from the checked-in canonical templates.
+[tool.setuptools.data-files]
+"share/rtree-workflow/templates/root" = ["templates/root/*.md.tpl"]
+"share/rtree-workflow/templates/.rtree" = ["templates/.rtree/*.md.tpl"]
+"share/rtree-workflow/templates/.rtree/.state-files/M01-foundation" = [
+    "templates/.rtree/.state-files/M01-foundation/*.md.tpl",
+]
+"share/rtree-workflow/templates/.rtree/.decisions-files" = [
+    "templates/.rtree/.decisions-files/*.md.tpl",
+]
+"share/rtree-workflow/templates/.rtree/.scratch" = [
+    "templates/.rtree/.scratch/.gitignore",
+]
+"share/rtree-workflow/templates/git/hooks" = [
+    "templates/git/hooks/pre-merge-commit",
+    "templates/git/hooks/pre-push",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

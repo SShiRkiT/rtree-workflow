@@ -1,0 +1,86 @@
+#!/bin/sh
+# 此钩子仅在 Git 准备自动生成合并提交时执行，不覆盖快进和手动合并提交。
+set -u
+
+reject() {
+    printf '拒绝合并：%s 请改用 rtree_publish 进行纯净发布。\n' "$1" >&2
+    exit 1
+}
+
+branch=$(git symbolic-ref --quiet --short HEAD)
+case $? in
+    0) ;;
+    1) branch='detached HEAD' ;;
+    *) reject '无法识别当前分支。' ;;
+esac
+
+# 同名标签等可能使 --short 返回带命名空间的分支名。
+case "$branch" in
+    heads/*|refs/heads/*)
+        branch_ref=$(git symbolic-ref --quiet HEAD) || reject '无法核对当前分支。'
+        branch=${branch_ref#refs/heads/}
+        ;;
+esac
+case "$branch" in
+    rtree-workflow|feat/*|fix/*|refactor/*|hotfix/*) exit 0 ;;
+    repo-publish|main|master|release*|'detached HEAD') ;;
+    *) exit 0 ;;
+esac
+
+export GIT_NO_REPLACE_OBJECTS=1
+workflow_tip=$(git rev-parse --quiet --verify 'refs/heads/rtree-workflow^{commit}') ||
+    workflow_tip=''
+
+reject_workflow_merge() {
+    reject "禁止将 rtree-workflow 分支合并到 ${branch}。"
+}
+
+merge_head=$(git rev-parse --git-path MERGE_HEAD) || reject '无法定位合并状态。'
+if [ -f "$merge_head" ] && [ -n "$workflow_tip" ]; then
+    while IFS= read -r source_oid; do
+        if [ "$source_oid" = "$workflow_tip" ]; then
+            reject_workflow_merge
+        fi
+    done < "$merge_head" || reject '无法读取 MERGE_HEAD。'
+fi
+
+# 自动合并调用钩子时，Git 可能尚未写 MERGE_HEAD，此时核对合并来源。
+is_workflow_ref() {
+    case "$1" in
+        rtree-workflow|refs/heads/rtree-workflow|refs/remotes/*/rtree-workflow)
+            return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+merge_action=${GIT_REFLOG_ACTION:-}
+case "$merge_action" in
+    'merge '*)
+        set -f
+        for source in ${merge_action#merge }; do
+            if is_workflow_ref "$source"; then
+                reject_workflow_merge
+            fi
+            source_ref=$(git rev-parse --quiet --symbolic-full-name --verify \
+                --end-of-options "$source" 2>/dev/null) || source_ref=''
+            if is_workflow_ref "$source_ref"; then
+                reject_workflow_merge
+            fi
+            if [ -n "$workflow_tip" ]; then
+                source_oid=$(git rev-parse --quiet --verify --end-of-options \
+                    "${source}^{commit}" 2>/dev/null) || continue
+                if [ "$source_oid" = "$workflow_tip" ]; then
+                    reject_workflow_merge
+                fi
+            fi
+        done
+        ;;
+esac
+
+paths=$(git diff --cached --name-only --no-ext-diff --no-renames -- AGENTS.md .rtree) ||
+    reject '无法核对暂存区，请检查仓库与索引状态。'
+if [ -n "$paths" ]; then
+    reject '暂存区含有根 AGENTS.md 或 .rtree/ 的改动。'
+fi
+
+exit 0

@@ -1,0 +1,745 @@
+"""Git operations that leave the user's checkout and index untouched."""
+
+import os
+import re
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+from ._files import (
+    files_under,
+    hook_templates,
+    is_redirect,
+    local_path,
+    sha256,
+    write_bytes,
+)
+from .models import (
+    ARCHIVE_TAG_PREFIX,
+    HOOK_NAMES,
+    PRIVATE_BACKUP_REMOTE_CONFIG,
+    PUBLISH_BRANCH,
+    PUBLISH_REF,
+    RELEASE_BASE_TAG_PREFIX,
+    RTREE_SOURCE_TRAILER,
+    WORKFLOW_BRANCH,
+    WORKFLOW_REF,
+    WorkflowError,
+)
+
+_GIT_OVERRIDES = (
+    "GIT_COMMON_DIR", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+    "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_CONFIG",
+    "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+)
+_METADATA_NAMES = ("AGENTS.md", ".rtree")
+_PROTECTED_BRANCHES = {WORKFLOW_BRANCH, PUBLISH_BRANCH, "main", "master"}
+_VERSION_PATTERN = re.compile(
+    r"v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?"
+)
+
+
+def git_result(
+    root: Path, *args: str, data: bytes | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    """Run Git without a shell or inherited repository/index overrides."""
+    env = os.environ.copy()
+    for key in _GIT_OVERRIDES:
+        env.pop(key, None)
+    env.update(LC_ALL="C", GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1")
+    try:
+        return subprocess.run(
+            ["git", "-C", str(root), "-c", "core.fsmonitor=false", *args],
+            input=data,
+            stdin=subprocess.DEVNULL if data is None else None,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+    except OSError as exc:
+        raise WorkflowError(f"无法运行 Git：{exc}") from exc
+
+
+def _checked(result: subprocess.CompletedProcess[bytes]) -> bytes:
+    if result.returncode:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise WorkflowError(detail or f"Git 退出码：{result.returncode}")
+    return result.stdout
+
+
+def git(root: Path, *args: str, data: bytes | None = None) -> bytes:
+    """Return raw stdout, reporting UTF-8 Git failures with context."""
+    return _checked(git_result(root, *args, data=data))
+
+
+def _text(root: Path, *args: str) -> str:
+    return git(root, *args).decode("utf-8", errors="replace").rstrip("\r\n")
+
+
+def ref_commit(root: Path, ref: str) -> str | None:
+    """Return the reference's commit ID, or None for a missing reference."""
+    result = git_result(root, "rev-parse", "--quiet",
+        "--verify", f"{ref}^{{commit}}")
+    if result.returncode == 1:
+        return None
+    return _checked(result).decode("ascii").strip()
+
+
+def current_branch(root: Path) -> str | None:
+    """Return the branch name, or None for a detached HEAD."""
+    result = git_result(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if result.returncode == 1:
+        return None
+    return _checked(result).decode("utf-8").rstrip("\r\n")
+
+
+def assert_git_root(root: Path) -> None:
+    """Require a genuine Git worktree root before mutating anything."""
+    top = Path(_text(root, "rev-parse", "--show-toplevel")).resolve()
+    if top != root:
+        raise WorkflowError(f"目标并非 Git 工作区根目录：{root}")
+
+
+def _identity_config(root: Path) -> list[str]:
+    for kind in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+        if git_result(root, "var", kind).returncode:
+            return ["-c", "user.name=R-Tree Workflow", "-c",
+                    "user.email=rtree-workflow@localhost"]
+    return []
+
+
+def _discover_git_dir(target: Path) -> Path | None:
+    result = git_result(target, "rev-parse", "--git-dir")
+    if result.returncode:
+        return None
+    git_dir = result.stdout.decode("utf-8", errors="replace").rstrip("\r\n")
+    return (target / git_dir).resolve()
+
+
+def find_ancestor_git_root(target: Path) -> Path | None:
+    """Find the enclosing worktree or Git directory without modifying it."""
+    if (target / ".git").exists():
+        return None
+    try:
+        git_dir = _discover_git_dir(target)
+    except WorkflowError as exc:
+        # Git-less inspection and --no-init-git must still work without Git.
+        if isinstance(exc.__cause__, FileNotFoundError):
+            return None
+        raise
+    if git_dir is None:
+        return None
+    result = git_result(target, "rev-parse", "--show-toplevel")
+    if result.returncode:
+        # Bare repositories and Git metadata directories have no worktree.
+        return git_dir
+    top = result.stdout.decode("utf-8", errors="replace").rstrip("\r\n")
+    return Path(top).resolve()
+
+
+def init_main(root: Path) -> str:
+    """Create a Git repo whose initial main commit contains no files."""
+    if _discover_git_dir(root) is not None:
+        raise WorkflowError("目标位于已有 Git 仓库，拒绝嵌套建仓。")
+    result = git_result(root, "init", "-b", "main", "--template=")
+    if result.returncode:
+        detail = result.stderr.lower()
+        if b"unknown switch" not in detail and b"unknown option" not in detail:
+            _checked(result)
+        git(root, "init", "--template=")
+        git(root, "symbolic-ref", "HEAD", "refs/heads/main")
+    return git(
+        root,
+        *_identity_config(root),
+        "-c", "core.hooksPath=.git/rtree-bootstrap-no-hooks",
+        "-c", "commit.gpgsign=false",
+        "commit", "--allow-empty", "-m", "chore: initial empty commit",
+    ).decode("utf-8", errors="replace").strip()
+
+
+def ensure_workflow_branch(root: Path) -> bool:
+    """Create the workflow branch at HEAD without switching branches."""
+    if ref_commit(root, WORKFLOW_REF) is not None:
+        return False
+    head = ref_commit(root, "HEAD")
+    if head is None:
+        return False
+    git(root, "update-ref", WORKFLOW_REF, head, "0" * len(head))
+    return True
+
+
+def _absolute(root: Path, name: str) -> Path:
+    path = Path(name)
+    return path if path.is_absolute() else root / path
+
+
+def hooks_directory(root: Path, *, for_write: bool = False) -> Path:
+    """Resolve actual Git hook location; forbid shared custom write paths."""
+    common = _absolute(root, _text(root, "rev-parse", "--git-common-dir"))
+    default = common / "hooks"
+    configured = git_result(root, "config", "--path",
+        "--get", "core.hooksPath")
+    if configured.returncode == 1:
+        effective = default
+    else:
+        value = _checked(configured).decode("utf-8").rstrip("\r\n")
+        effective = _absolute(root, value)
+    if for_write:
+        if effective.resolve() != default.resolve(
+            ) or not effective.is_absolute():
+            raise WorkflowError(f"拒绝覆盖自定义 Git 钩子目录：{effective}")
+        if is_redirect(common) or is_redirect(
+            default) or is_redirect(effective):
+            raise WorkflowError(f"拒绝写入重定向的 Git 钩子目录：{effective}")
+        if effective.exists() and not effective.is_dir():
+            raise WorkflowError(f"Git 钩子目录不是目录：{effective}")
+    return effective
+
+
+def hook_digests(root: Path) -> dict[str, str]:
+    """Fingerprint the effective hook files without following hook symlinks."""
+    directory = hooks_directory(root)
+    result: dict[str, str] = {}
+    for name in HOOK_NAMES:
+        path = directory / name
+        if not is_redirect(path) and path.is_file():
+            result[name] = sha256(path.read_bytes())
+    return result
+
+
+def _legacy_template(current: bytes, source: bytes) -> bool:
+    current = current.replace(b"\r\n", b"\n")
+    source = source.replace(b"\r\n", b"\n")
+    return current in (source, source.replace(b"rtree-workflow", b"workflow"))
+
+
+def plan_hooks(
+    root: Path, previous: dict[str, str], *, upgrade: bool = False
+) -> tuple[Path, dict[str, bytes]]:
+    """Preflight hook files; only replace known managed hook content."""
+    directory = hooks_directory(root, for_write=True)
+    changes: dict[str, bytes] = {}
+    for name, expected in hook_templates().items():
+        target = directory / name
+        if is_redirect(target) or (target.exists() and not target.is_file()):
+            raise WorkflowError(f"Git 钩子路径不是普通文件：{target}")
+        old = target.read_bytes() if target.is_file() else None
+        if old == expected and (
+            os.name == "nt" or target.stat().st_mode & stat.S_IXUSR
+        ):
+            continue
+        if old is not None and old != expected:
+            managed = sha256(old) == previous.get(name) or _legacy_template(
+                old, expected
+            )
+            if not upgrade or not managed:
+                raise WorkflowError(f"钩子内容冲突，请保留并人工处理：{target}")
+        changes[name] = expected
+    return directory, changes
+
+
+def install_hooks(directory: Path, changes: dict[str, bytes]) -> list[str]:
+    """Copy canonical bytes to preflighted locations and mark executable."""
+    return [
+        name for name, content in changes.items()
+        if write_bytes(directory / name, content, 0o755)
+    ]
+
+
+def _tree(root: Path, records: list[bytes]) -> str:
+    data = b"".join(record + b"\0" for record in records)
+    return git(root, "mktree", "-z", data=data).decode("ascii").strip()
+
+
+def _entry(mode: str, kind: str, oid: str, name: str) -> bytes:
+    return f"{mode} {kind} {oid}\t".encode("ascii") + os.fsencode(name)
+
+
+def _blob(root: Path, path: Path) -> bytes:
+    oid = git(root, "hash-object", "-w", "--stdin", data=path.read_bytes())
+    mode = "100755" if os.name != "nt" and os.access(path,
+        os.X_OK) else "100644"
+    return _entry(mode, "blob", oid.decode("ascii").strip(), path.name)
+
+
+def _metadata_tree(root: Path, directory: Path, files: list[Path]) -> str:
+    records = []
+    for name in sorted({path.relative_to(directory).parts[
+        0] for path in files}):
+        path = directory / name
+        if path.is_dir():
+            children = [item for item in files if path in item.parents]
+            oid = _metadata_tree(root, path, children)
+            records.append(_entry("040000", "tree", oid, name))
+        else:
+            records.append(_blob(root, path))
+    return _tree(root, records)
+
+
+def snapshot_to_workflow_branch(
+    root: Path, message: str
+) -> tuple[str, bool, list[str]]:
+    """Build metadata trees with plumbing and compare-and-swap the branch."""
+    assert_git_root(root)
+    agents = local_path(root, "AGENTS.md")
+    metadata = local_path(root, ".rtree")
+    if not agents.is_file() or not metadata.is_dir():
+        raise WorkflowError("缺少 AGENTS.md 或 .rtree/，不能创建完整快照。")
+    files = list(files_under(metadata, skip=(".scratch", ".git")))
+    if not files:
+        raise WorkflowError(".rtree/ 没有可快照的元数据文件。")
+    previous = ref_commit(root, WORKFLOW_REF)
+    base = previous or ref_commit(root, "HEAD")
+    if base is None:
+        raise WorkflowError("Git 仓库没有可作为快照基线的提交。")
+    worktrees = _text(root, "worktree", "list", "--porcelain").splitlines()
+    if f"branch {WORKFLOW_REF}" in worktrees:
+        raise WorkflowError(f"{WORKFLOW_BRANCH} 正被检出，拒绝更新其引用。")
+
+    prior_tree = _text(root, "rev-parse", f"{base}^{{tree}}")
+    existing = git(root, "ls-tree", "-z", prior_tree).split(b"\0")
+    records = [
+        record for record in existing
+        if record and record.split(b"\t",
+            1)[1] not in (b"AGENTS.md", b".rtree")
+    ]
+    records.extend([
+        _blob(root, agents),
+        _entry("040000", "tree", _metadata_tree(root,
+            metadata, files), ".rtree"),
+    ])
+    tree = _tree(root, records)
+    names = ["AGENTS.md", *(path.relative_to(root).as_posix(
+        ) for path in files)]
+    if tree == prior_tree and previous:
+        return previous, False, names
+
+    commit = git(
+        root, *_identity_config(root), "-c", "commit.gpgsign=false",
+        "commit-tree", tree, "-p", base, "-F", "-",
+        data=message.encode("utf-8"),
+    ).decode("ascii").strip()
+    git(root, "update-ref", WORKFLOW_REF, commit,
+        previous or "0" * len(commit))
+    return commit, True, names
+
+
+_METADATA_NAMES = ("AGENTS.md", ".rtree")
+
+
+def tree_contains_workflow_metadata(root: Path, rev: str) -> list[str]:
+    """Return forbidden entries at the root of the given commit or tree."""
+    tree = _text(
+        root, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{tree}}",
+    )
+    return _metadata_in_tree(root, tree)
+
+
+def _metadata_in_tree(root: Path, tree: str) -> list[str]:
+    entries = git(
+        root, "ls-tree", "-z", "--name-only", tree, "--", *_METADATA_NAMES,
+    ).split(b"\0")
+    return [name for name in _METADATA_NAMES if name.encode("ascii") in entries]
+
+
+def _require_complete_history(root: Path) -> None:
+    if _text(root, "rev-parse", "--is-shallow-repository") == "true":
+        raise WorkflowError("浅克隆无法校验完整历史，请先补齐 Git 历史。")
+    grafts = _absolute(
+        root, _text(root, "rev-parse", "--git-path", "info/grafts"),
+    )
+    if grafts.exists() or os.environ.get("GIT_GRAFT_FILE"):
+        raise WorkflowError("Git grafts 可能遮蔽祖先，拒绝校验历史。")
+
+
+def history_contains_workflow_metadata(root: Path, rev_range: str) -> list[str]:
+    """Return forbidden root entries in any commit in the revision range."""
+    _require_complete_history(root)
+    trees = _text(
+        root, "rev-list", "--format=%T", "--no-commit-header",
+        "--end-of-options", rev_range, "--",
+    ).splitlines()
+    found: set[str] = set()
+    for tree in dict.fromkeys(trees):
+        found.update(_metadata_in_tree(root, tree))
+        if len(found) == len(_METADATA_NAMES):
+            break
+    return [name for name in _METADATA_NAMES if name in found]
+
+
+def get_private_backup_remotes(root: Path) -> list[str]:
+    """Read private backup remote names from the repository's local config."""
+    result = git_result(
+        root, "config", "--local", "--null", "--get-all",
+        PRIVATE_BACKUP_REMOTE_CONFIG,
+    )
+    if result.returncode == 1:
+        return []
+    return _checked(result).decode("utf-8").split("\0")[:-1]
+
+
+def _resolve_commit(root: Path, rev: str) -> str | None:
+    if not rev:
+        return None
+    result = git_result(
+        root, "rev-parse", "--verify", "--quiet", "--end-of-options",
+        f"{rev}^{{commit}}",
+    )
+    if result.returncode == 1:
+        return None
+    return _checked(result).decode("ascii").strip()
+
+
+def _is_symbolic_ref(root: Path, ref: str) -> bool:
+    result = git_result(root, "symbolic-ref", "--quiet", "--no-recurse", ref)
+    if result.returncode == 1:
+        return False
+    _checked(result)
+    return True
+
+
+def _direct_branch_commit(root: Path, ref: str) -> str | None:
+    if _is_symbolic_ref(root, ref):
+        raise WorkflowError(f"拒绝修改符号引用：{ref}")
+    return _resolve_commit(root, ref)
+
+
+def _ref_transaction(root: Path, commands: list[str]) -> None:
+    actions = ["start"]
+    for command in commands:
+        actions.extend(("option no-deref", command))
+    actions.extend(("prepare", "commit", ""))
+    git(root, "update-ref", "--stdin", data="\n".join(actions).encode("utf-8"))
+
+
+def _worktree_check(root: Path, ref: str) -> None:
+    fields = git(root, "worktree", "list", "--porcelain", "-z").split(b"\0")
+    if f"branch {ref}".encode("utf-8") in fields:
+        raise WorkflowError(f"{ref} 正被某个工作树检出，拒绝修改引用。")
+
+
+def _commit_tree(
+    root: Path, tree: str, parents: list[str], message: str,
+) -> str:
+    args = ["commit-tree", tree]
+    for parent in parents:
+        args.extend(("-p", parent))
+    return git(
+        root, *_identity_config(root), "-c", "commit.gpgsign=false",
+        *args, "-F", "-", data=message.encode("utf-8"),
+    ).decode("ascii").strip()
+
+
+def _require_clean_history(root: Path, commit: str, label: str) -> None:
+    paths = history_contains_workflow_metadata(root, commit)
+    if paths:
+        raise WorkflowError(f"{label}历史含工作流元数据：{', '.join(paths)}")
+
+
+def init_v2_repo(
+    root: Path, *, base_commit: str | None = None,
+) -> dict[str, object]:
+    """Initialize both v2 branches at the same clean root or takeover base."""
+    try:
+        root = root.resolve()
+        if _discover_git_dir(root) is None:
+            if base_commit is not None:
+                raise WorkflowError(f"无法解析接管基线：{base_commit}")
+            git(root, "init", "--template=", "-b", WORKFLOW_BRANCH)
+        assert_git_root(root)
+
+        base = None
+        if base_commit is not None:
+            base = _resolve_commit(root, base_commit)
+            if base is None:
+                raise WorkflowError(f"无法解析接管基线：{base_commit}")
+        else:
+            for ref in ("refs/heads/main", "refs/heads/master", "HEAD"):
+                base = _resolve_commit(root, ref)
+                if base is not None:
+                    break
+
+        empty = base is None
+        if empty:
+            if _text(root, "rev-list", "--all", "--max-count=1"):
+                raise WorkflowError("已有 Git 历史，请显式指定接管基线。")
+            tree = _tree(root, [])
+            base = _commit_tree(root, tree, [], "chore: initial empty commit\n")
+        assert base is not None
+        _require_clean_history(root, base, "接管基线")
+
+        commands = []
+        changed = False
+        for ref in (WORKFLOW_REF, PUBLISH_REF):
+            current = _direct_branch_commit(root, ref)
+            if current is not None and current != base:
+                raise WorkflowError(f"目标分支已存在且基线不符：{ref}")
+            if current is None:
+                if not empty:
+                    _worktree_check(root, ref)
+                commands.append(f"create {ref} {base}")
+                changed = True
+            else:
+                commands.append(f"verify {ref} {base}")
+        _ref_transaction(root, commands)
+        if empty:
+            git(root, "symbolic-ref", "HEAD", WORKFLOW_REF)
+        return {
+            "ok": True,
+            "base_commit": base,
+            "workflow_commit": base,
+            "publish_commit": base,
+            "changed": changed,
+        }
+    except (OSError, ValueError, WorkflowError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _git_with_env(
+    root: Path,
+    args: list[str],
+    extra_env: dict[str, str],
+    *,
+    data: bytes | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run Git with a bounded set of extra environment variables."""
+    env = os.environ.copy()
+    for key in _GIT_OVERRIDES:
+        env.pop(key, None)
+    env.update(extra_env)
+    env.update(LC_ALL="C", GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1")
+    try:
+        return subprocess.run(
+            ["git", "-C", str(root), "-c", "core.fsmonitor=false", *args],
+            input=data,
+            stdin=subprocess.DEVNULL if data is None else None,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+    except OSError as exc:
+        raise WorkflowError(f"无法运行 Git：{exc}") from exc
+
+
+def _git_with_index(
+    root: Path, index: Path, *args: str,
+) -> bytes:
+    result = _git_with_env(root, list(args), {"GIT_INDEX_FILE": str(index)})
+    return _checked(result)
+
+
+def _source_commit(root: Path, source: str | None) -> str:
+    if source is None:
+        resolved = _resolve_commit(root, WORKFLOW_REF)
+        if resolved is None:
+            raise WorkflowError(f"缺少来源分支：{WORKFLOW_REF}")
+        return resolved
+    resolved = _resolve_commit(root, source)
+    if resolved is None:
+        raise WorkflowError(f"无法解析发布来源：{source}")
+    workflow = _resolve_commit(root, WORKFLOW_REF)
+    if workflow is not None and git_result(
+        root, "merge-base", "--is-ancestor", resolved, workflow,
+    ).returncode == 0:
+        return resolved
+    hotfix_refs = _text(
+        root, "for-each-ref", "--format=%(refname)", "refs/heads/hotfix/",
+    ).splitlines()
+    for ref in hotfix_refs:
+        tip = _resolve_commit(root, ref)
+        if tip is not None and git_result(
+            root, "merge-base", "--is-ancestor", resolved, tip,
+        ).returncode == 0:
+            return resolved
+    raise WorkflowError("发布来源必须是 rtree-workflow 的祖先或 hotfix/* 提交。")
+
+
+def _tree_oid(root: Path, commit: str) -> str:
+    return _text(root, "rev-parse", "--verify", f"{commit}^{{tree}}")
+
+
+def _remove_metadata_from_index(root: Path, index: Path) -> None:
+    for path in _METADATA_NAMES:
+        _git_with_index(
+            root, index, "update-index", "--force-remove", "--", path,
+        )
+    _git_with_index(
+        root, index, "rm", "--cached", "-r", "--ignore-unmatch", "--",
+        *_METADATA_NAMES,
+    )
+
+
+def _parents_have_clean_history(
+    root: Path, parents: list[str],
+) -> None:
+    for parent in parents:
+        _require_clean_history(root, parent, "发布父提交")
+
+
+def _version_tags(root: Path, version: str) -> list[str]:
+    if _VERSION_PATTERN.fullmatch(version) is None:
+        raise WorkflowError(f"版本号格式无效：{version}")
+    tags = [version, f"{RELEASE_BASE_TAG_PREFIX}{version}"]
+    for tag in tags:
+        if _resolve_commit(root, f"refs/tags/{tag}") is not None:
+            raise WorkflowError(f"Tag 已存在，拒绝覆盖：{tag}")
+    return tags
+
+
+def publish_clean_tree(
+    root: Path,
+    *,
+    source: str | None = None,
+    version: str | None = None,
+    upstream_commit: str | None = None,
+    strategy: str = "ff_only",
+    dry_run: bool = False,
+) -> dict[str, object]:
+    """Publish a metadata-free tree without changing checkout or real index."""
+    result: dict[str, object] = {
+        "ok": False,
+        "source_commit": "",
+        "previous_publish": None,
+        "publish_commit": None,
+        "tree": "",
+        "parents": [],
+        "changed": False,
+        "tags": [],
+        "dry_run": dry_run,
+    }
+    try:
+        if strategy not in ("ff_only", "allow_clean_merge"):
+            raise WorkflowError(f"不支持的发布策略：{strategy}")
+        assert_git_root(root)
+        _worktree_check(root, PUBLISH_REF)
+        source_oid = _source_commit(root, source)
+        previous = _resolve_commit(root, PUBLISH_REF)
+        result["source_commit"] = source_oid
+        result["previous_publish"] = previous
+        tags = _version_tags(root, version) if version else []
+        if upstream_commit is not None:
+            upstream_oid = _resolve_commit(root, upstream_commit)
+            if upstream_oid is None:
+                raise WorkflowError(f"无法解析上游提交：{upstream_commit}")
+        else:
+            upstream_oid = None
+
+        if strategy == "ff_only" and upstream_oid is not None and previous is not None:
+            if git_result(
+                root, "merge-base", "--is-ancestor", previous, upstream_oid,
+            ).returncode and git_result(
+                root, "merge-base", "--is-ancestor", upstream_oid, previous,
+            ).returncode:
+                raise WorkflowError("上游提交与当前发布分支分叉，ff_only 拒绝发布。")
+        parents: list[str] = [previous] if previous else []
+        if strategy == "allow_clean_merge" and upstream_oid is not None:
+            if git_result(
+                root, "merge-base", "--is-ancestor", upstream_oid, source_oid,
+            ).returncode:
+                raise WorkflowError("上游提交未被研发来源吸收，拒绝纯净合并。")
+            _require_clean_history(root, upstream_oid, "上游")
+            if upstream_oid not in parents:
+                parents.append(upstream_oid)
+        result["parents"] = parents
+        _parents_have_clean_history(root, parents)
+
+        with tempfile.TemporaryDirectory(prefix="rtree-index-") as temporary:
+            index = Path(temporary) / "index"
+            _git_with_index(root, index, "read-tree", source_oid)
+            _remove_metadata_from_index(root, index)
+            tree = _git_with_index(root, index, "write-tree").decode("ascii").strip()
+        result["tree"] = tree
+        if _metadata_in_tree(root, tree):
+            raise WorkflowError("生成的发布树含工作流元数据。")
+        if previous is not None and _tree_oid(root, previous) == tree:
+            if version is None and upstream_oid is None:
+                result.update(
+                    ok=True,
+                    publish_commit=previous,
+                    changed=False,
+                )
+                return result
+        message = f"chore(rtree): publish {source_oid}\n\n{RTREE_SOURCE_TRAILER}: {source_oid}\n"
+        commit = _commit_tree(root, tree, parents, message)
+        result["publish_commit"] = commit
+        result["changed"] = True
+        result["tags"] = tags
+        if not dry_run:
+            commands = [
+                f"update refs/heads/{PUBLISH_BRANCH} {commit} "
+                f"{previous or '0' * 40}",
+            ]
+            if version:
+                commands.extend([
+                    f"create refs/tags/{version} {commit}",
+                    f"create refs/tags/{RELEASE_BASE_TAG_PREFIX}{version} {source_oid}",
+                ])
+            _ref_transaction(root, commands)
+        result["ok"] = True
+        return result
+    except (OSError, ValueError, WorkflowError) as exc:
+        result["error"] = str(exc)
+        return result
+
+
+def archive_branch(
+    root: Path,
+    *,
+    branch: str,
+    merge_commit: str,
+    confirmed: bool = False,
+) -> dict[str, object]:
+    """Archive an integrated topic branch and delete it in one ref transaction."""
+    result: dict[str, object] = {
+        "ok": False,
+        "branch": branch,
+        "branch_commit": "",
+        "merge_commit": "",
+        "tag": f"{ARCHIVE_TAG_PREFIX}{branch}",
+    }
+    if not confirmed:
+        result["needs_confirmation"] = True
+        result["error"] = "归档分支需要 confirmed=True。"
+        return result
+    try:
+        if branch in _PROTECTED_BRANCHES or branch.startswith("refs/"):
+            raise WorkflowError(f"禁止归档受保护分支：{branch}")
+        if ".." in branch or branch.endswith("/"):
+            raise WorkflowError(f"分支名无效：{branch}")
+        ref = f"refs/heads/{branch}"
+        branch_oid = _direct_branch_commit(root, ref)
+        if branch_oid is None:
+            raise WorkflowError(f"分支不存在：{branch}")
+        merge_oid = _resolve_commit(root, merge_commit)
+        if merge_oid is None:
+            raise WorkflowError(f"无法解析合并提交：{merge_commit}")
+        _worktree_check(root, ref)
+        workflow_oid = _resolve_commit(root, WORKFLOW_REF)
+        if workflow_oid is None:
+            raise WorkflowError(f"缺少研发分支：{WORKFLOW_REF}")
+        if git_result(
+            root, "merge-base", "--is-ancestor", branch_oid, merge_oid,
+        ).returncode:
+            raise WorkflowError("合并提交不包含待归档分支尖端。")
+        if git_result(
+            root, "merge-base", "--is-ancestor", merge_oid, workflow_oid,
+        ).returncode:
+            raise WorkflowError("合并提交不在 rtree-workflow 历史上。")
+        tag = f"refs/tags/{ARCHIVE_TAG_PREFIX}{branch}"
+        if _resolve_commit(root, tag) is not None:
+            raise WorkflowError(f"归档 Tag 已存在：{ARCHIVE_TAG_PREFIX}{branch}")
+        _ref_transaction(root, [
+            f"create {tag} {merge_oid}",
+            f"delete {ref} {branch_oid}",
+        ])
+        result.update(
+            ok=True,
+            branch_commit=branch_oid,
+            merge_commit=merge_oid,
+        )
+        return result
+    except (OSError, ValueError, WorkflowError) as exc:
+        result["error"] = str(exc)
+        return result

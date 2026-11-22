@@ -1,21 +1,24 @@
 {
   "branch": "rtree-workflow",
+  "git_model": "v2",
   "hooks_sha256": {
-    "pre-merge-commit": "7697984e899ed80b338d5a9e2664dd7acda552c236384f7cd2aaca47fa012ae6",
-    "pre-push": "65cd47617406123b9feea731adb259a62d28a2d65aff88caea5650b84277ba04"
+    "pre-merge-commit": "8862b76a8cf370e7823b55b83f7801b3ce6da425ef00e07fb8c6b19ca0fa5f91",
+    "pre-push": "58142249d36bf7758e36a1daeb2d126590f9781a192df2942c8d6cd5c93f50bb"
   },
   "managed_agents": false,
   "migrated_rules": [],
-  "template_version": "1.0.0",
+  "publish_branch": "repo-publish",
+  "template_version": "2.0.0",
   "templates_sha256": {
     ".rtree/.decisions-files/0000-adr-template.md": "8b76942b5764869ebff3b7efcd796a888c2db226453aed4c915f8a92b4153b06",
+    ".rtree/.scratch/.gitignore": "60ff3e79d8e3d025d71337ade07cc29d4dcc064b0a3713e3d6c9f60cd723db5c",
     ".rtree/.state-files/M01-foundation/01-feature-template.md": "4020575af0f20e9d557ff4fd8b3df675de0c84ea0db9abc6571716713936f852",
     ".rtree/.state-files/M01-foundation/_stage.md": "5780d77f5933ee283a4f8efa94f0b7b8d80255bf9aa9c5cfc4ccf03be0595f20",
     ".rtree/CONTEXT.md": "fdf3c31757c1f6aa80289ba26f1986547d5ebb5a8a79667a2ecad1418f1369a7",
     ".rtree/DECISION.md": "7d0a69be819660ead36404ec78fddc11aee6eaca4fd54f2100a100a714d52f53",
     ".rtree/OVERVIEW.md": "2c9261c919ca81a1d97da7c346523d8b38ea5dadaa56dc938384d387c6410bb9",
     ".rtree/STATE.md": "5c22fe41e7321262483f01f58d2180420fd899bd7cc07e05bb4c27b3ed30db61",
-    "AGENTS.md": "4356d7c0dd2a5d351287fd58c531c62bfae474116df5a04cdb660fea583edc61",
+    "AGENTS.md": "df4787b2ce81c98e3b78673a83269994c83831f65f386392e7d8e2c7b346793c",
     "README.md": "d461732de69da0be82ed0c1dfb6e0ca4f1e34fbcf05cd51ccce3595e87e5a873"
   }
 }

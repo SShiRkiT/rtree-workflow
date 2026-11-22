@@ -1,8 +1,8 @@
 # ADR-0001：Git 客户主线隔离与工作流历史
 
-**状态：** 已接受。  
-**回退基线：** 待 M01 验收时登记经核验的实际提交。  
-**修订说明：** 随 [ADR-0004](<0004-m02-mcp-hybrid-architecture.md>) 正式统一专用分支名为 `rtree-workflow`，避免与业务分支撞名；客户主线隔离策略不变。
+**状态：** 已被 [ADR-0005](<0005-v2-branch-and-publish-model.md>) 取代（Superseded by ADR-0005）。\
+**回退基线：** `08bdc0c`（`main` 的空首提交）。\
+**演进说明：** 随 [ADR-0004](<0004-m02-mcp-hybrid-architecture.md>) 将专用分支名统一为 `rtree-workflow`；随后 [ADR-0005](<0005-v2-branch-and-publish-model.md>) 落地后，原“v1 纯净 `main` + 独立元数据快照分支”策略已被 **v2 双常驻分支（`rtree-workflow` 全量研发 + `repo-publish` 纯净发布）** 取代。以下正文仅保留作历史决策追溯；双钩子硬拦截、预检冲突与规范母库例外原则继续在 v2 沿用。
 
 工作流状态与决策需要通过 Git 回溯，但不属于 B/C 端产品交付。目标仓库唯一采用独立 `rtree-workflow` 分支跟踪 `/AGENTS.md` 与 `/.rtree/` 下的工作流元数据，并启用 `pre-merge-commit` 和 `pre-push` 硬拦截，防止元数据合入客户主线或推送到客户远端。工作流历史得以保留，客户交付的文件树和提交历史不承载该元数据。
 
