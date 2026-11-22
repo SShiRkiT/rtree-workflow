@@ -9,6 +9,6 @@
 | [ADR-0003](<.decisions-files/0003-layered-canvas-navigation-design.md>)：单页宽屏五分区画布 | 已废弃（Deprecated） | 单页宽屏 5 分区自由拖拽画布；仅用默认图层、顶部横幅和留白通道，移除多页与锁定背板造成的卡死、拖拽障碍。 | 专题页与点击跳转、锁定区域背板，以及密集紧凑单页。 |
 | [ADR-0004](<.decisions-files/0004-m02-mcp-hybrid-architecture.md>)：M02 混合初始化架构 | 已接受（分支拓扑由 ADR-0005 修订） | Python 确定性核心、本地 stdio MCP 与薄 Skill；既有项目先确认提案再接管，按模板指纹安全升级。 | 纯 Skill、纯外部 CLI、单黑盒 MCP、DSH 专属插件优先。 |
 | [ADR-0005](<.decisions-files/0005-v2-branch-and-publish-model.md>)：v2 Git 分支与纯净发布架构 | 已采纳 / 已落地（Accepted & Implemented）；取代 ADR-0001 | `rtree-workflow` 全量研发，`repo-publish` 过滤发布；以归档 Tag 和版本基线 Tag 保留研发时间线。 | v1 纯净 `main` 加独立快照；全量 `main`、发布线和快照线三常驻。 |
-| [ADR-0006](<.decisions-files/0006-continuous-sync-gates-and-diff-check.md>)：持续同步门禁、校验增强与差异诊断 | Accepted | 同步门禁内聚入口模板；增强 `rtree_validate` 状态/ADR 双向核对；新增只读 `rtree_sync_check`；MCP `initialize.instructions` 与全部工具描述符严格 `<150 tokens`。 | 仅依赖 Persona 弱提示；缺少主代理受限工具下的只读诊断；放宽描述符长度。 |
+| [ADR-0006](<.decisions-files/0006-continuous-sync-gates-and-diff-check.md>)：持续同步门禁、校验增强与差异诊断 | 已采纳 / 已落地（Accepted & Implemented） | 同步门禁内聚入口模板；增强 `rtree_validate` 状态/ADR 双向核对；新增只读 `rtree_sync_check`；MCP `initialize.instructions` 与全部工具描述符严格 `<150 tokens`。 | 仅依赖 Persona 弱提示；缺少主代理受限工具下的只读诊断；放宽描述符长度。 |
 
 方向变更时新增 ADR；若替代已有方向，在此标注替代关系，并保留原决策以供追溯。基线只引用已核验的 Git 提交。

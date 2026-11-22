@@ -1,6 +1,6 @@
 # rtree-workflow 当前状态
 
-**当前焦点：** M03（ADR-0005 v2 分支与纯净发布架构）已落地并迁入 v2 双常驻分支，正式发布 `v2.0.0`（`repo-publish` 与 `release-base/v2.0.0`）。
+**当前焦点：** M04 持续同步门禁、校验增强与同步诊断已合回 `rtree-workflow`；M03 的 v2 双常驻分支与 `v2.0.0` 发布基线不变。
 
 **状态标记：** `[ ]` 待办，`[>]` 进行中，`[x]` 阶段已定稿或子项已交付（子项交付不等于阶段通过用户验收）。
 
@@ -18,8 +18,12 @@
   - `[x]` **01-git-primitives-and-hooks**：落地 `init_v2_repo`、`publish_clean_tree`、`archive_branch` 及 v2 `pre-merge-commit` / `pre-push`，单测已验收。｜[任务详档](<.state-files/M03-v2-branch-and-publish/01-git-primitives-and-hooks.md>)
   - `[x]` **02-templates-engine-and-protocol**：落地 `.scratch/.gitignore`、v2 入口模板、引擎与隔离校验、CLI（`publish`/`archive-branch`）、MCP（`rtree_publish`/`rtree_archive_branch`）及仓内 Skill，全量单测 73/73 通过。｜[任务详档](<.state-files/M03-v2-branch-and-publish/02-templates-engine-and-protocol.md>)
   - `[x]` **批次 3B/3C 收尾**：母库文档、旧 ADR 状态、`rtree_validate` 零警告终验、受管指纹刷新、本机 Skill 同步及 `v2.0.0` 成对 Tag 已完成。
+- `[x]` **M04：持续同步门禁、校验增强与同步诊断**｜技术验收完成，已合回研发主线｜[阶段详档](<.state-files/M04-sync-gates-and-check/_stage.md>)
+  - `[x]` **01-templates-and-docs**：落地持续同步 Skill、入口模板路由与兼容升级。｜[任务详档](<.state-files/M04-sync-gates-and-check/01-templates-and-docs.md>)
+  - `[x]` **02-validate-and-sync-check**：交付状态/ADR 交叉校验、只读 `rtree_sync_check`、`validate --diff` 与 MCP 描述符长度门禁。｜[任务详档](<.state-files/M04-sync-gates-and-check/02-validate-and-sync-check.md>)
 
 ## 基线与下一步
 
-- **回退基线：** M02 基线 `08bdc0c`（`main` 空首提交）；M03 基线提交 `2cd6f6bd`（完整提交 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`），已由 v2 双常驻分支承载。
-- **完成状态：** `rtree-workflow` 与 `repo-publish` 已建立，`v2.0.0` 与 `release-base/v2.0.0` 已成对生成，终验与远端同步按发布记录完成。
+- **回退基线：** M02 基线 `08bdc0c`（`main` 空首提交）；M03 基线 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`；M04 回退至 `release-base/v2.0.0`。
+- **最近完成：** M04 实现 [ADR-0006](<.decisions-files/0006-continuous-sync-gates-and-diff-check.md>)，合并提交为 `be502ea`，研发主线状态已同步。
+- **下一步：** 发布前验证 wheel 安装环境中的 `apply` 和 `upgrade` 能分发本地 Skill；发布另行安排。
