@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import stat
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from ._files import (
     local_path,
     render,
     sha256,
+    template_root,
     write_bytes,
 )
 from .detector import detect, project_root
@@ -41,6 +43,7 @@ from .models import (
     TEMPLATE_VERSION,
     WORKFLOW_BRANCH,
     WORKFLOW_REF,
+    WORKFLOW_SKILL,
     Manifest,
     ManifestData,
     Migration,
@@ -121,9 +124,19 @@ def _git_model(manifest: _Result) -> str:
     return model
 
 
+def _managed_documents() -> dict[str, Path]:
+    """Return generated templates plus the optional workflow Skill asset."""
+    result = documents()
+    skill = template_root() / ".rtree/.misc/.skill/rtree-workflow/SKILL.md"
+    if skill.is_file():
+        result[WORKFLOW_SKILL] = skill
+    return result
+
+
 def _template_hashes() -> dict[str, str]:
     return {
-        name: sha256(file.read_bytes()) for name, file in documents().items()
+        name: sha256(file.read_bytes())
+        for name, file in _managed_documents().items()
     }
 
 
@@ -311,7 +324,7 @@ def _proposal(root: Path, mode: Mode) -> _Result:
                            "sha256": rule["sha256"]})
         (replace if name == "AGENTS.md" else retain).append(name)
 
-    for name in documents():
+    for name in _managed_documents():
         target_path = local_path(root, name)
         if target_path.exists():
             if not target_path.is_file():
@@ -535,7 +548,7 @@ def rtree_apply(
             if write_bytes(archive, content):
                 changed.append(migration["destination"])
         managed = previous.get("managed_agents") is True
-        for name, template in documents().items():
+        for name, template in _managed_documents().items():
             target = local_path(root, name)
             if target.exists() and name not in plan["replace"]:
                 continue
@@ -660,7 +673,224 @@ def _check_documents(
             errors.extend(f"AGENTS.md {labels[code]}" for code in drift)
 
 
-def _publish_gate_errors(root: Path, oid: str) -> list[str]:
+def _state_semantics(value: str) -> str | None:
+    text = value.strip().lower()
+    if not text or text.startswith("[填写："):
+        return None
+    if any(token in text for token in ("[x]", "已完成", "完成", "accepted", "implemented")):
+        return "completed"
+    if any(token in text for token in ("[>]", "进行中", "实施中", "in progress")):
+        return "active"
+    if any(token in text for token in ("[-]", "已取消", "取消", "cancelled", "canceled")):
+        return "cancelled"
+    if any(token in text for token in ("[ ]", "待办", "未开始", "proposed", "pending")):
+        return "pending"
+    return None
+
+
+def _read_detail_state(path: Path) -> tuple[str | None, int | None]:
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return None, None
+    patterns = (
+        re.compile(r"^\s*\*\*(?:状态|当前状态)：\*\*\s*(.+?)\\?\s*$"),
+        re.compile(r"^\s*\|\s*当前状态\s*\|\s*([^|]+)\|"),
+    )
+    for number, line in enumerate(lines, 1):
+        for pattern in patterns:
+            match = pattern.match(line)
+            if match:
+                return _state_semantics(match.group(1)), number
+    return None, None
+
+
+def _state_cross_checks(root: Path) -> tuple[list[str], list[str]]:
+    """Cross-check STATE markers against explicit detail-file metadata."""
+    state = local_path(root, ".rtree/STATE.md")
+    if not state.is_file():
+        return [], []
+    try:
+        lines = state.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return [], []
+    link_pattern = re.compile(
+        r"^\s*-\s+(?:[`']?)(?:\[([ >xX-])\])(?:[`']?).*?\]\((?:<)?"
+        r"([^)>]*\.state-files/[^)>]+)(?:>)?\)"
+    )
+    errors: list[str] = []
+    warnings: list[str] = []
+    branch = current_branch(root) if local_path(root, ".git").exists() else None
+    feature_branch = bool(branch and branch != WORKFLOW_BRANCH
+                          and branch != "repo-publish")
+    for number, line in enumerate(lines, 1):
+        match = link_pattern.match(line)
+        if not match:
+            continue
+        marker = _state_semantics(f"[{match.group(1)}]")
+        target = match.group(2)
+        if target.startswith(".state-files/"):
+            target = ".rtree/" + target
+        elif not target.startswith(".rtree/"):
+            target = ".rtree/" + target.lstrip("./")
+        detail = local_path(root, target)
+        if not detail.is_file():
+            errors.append(f"STATE.md:{number} 指向缺失详档：{target}")
+            continue
+        actual, detail_line = _read_detail_state(detail)
+        if marker is None or actual is None or marker == actual:
+            continue
+        location = f"{target}:{detail_line or 1}"
+        message = (f"状态冲突：STATE.md:{number} 为 {marker}，"
+                   f"详档 {location} 为 {actual}")
+        if feature_branch:
+            warnings.append(message + "；特性分支暂缓更新总索引")
+        else:
+            errors.append(message)
+    return errors, warnings
+
+
+def _decision_semantics(value: str) -> str | None:
+    text = value.strip().lower()
+    if "accept" in text or "implement" in text or "采纳" in text or "接受" in text:
+        return "accepted"
+    if "supersed" in text or "取代" in text:
+        return "superseded"
+    if "roll" in text or "回滚" in text:
+        return "rolled-back"
+    if "deprecated" in text or "废弃" in text:
+        return "deprecated"
+    if "accept" in text or "implement" in text or "采纳" in text or "接受" in text:
+        return "accepted"
+    if "propos" in text or "提议" in text:
+        return "proposed"
+    return None
+
+
+def _decision_cross_checks(root: Path) -> tuple[list[str], list[str]]:
+    """Cross-check the decision index with formal ADR documents."""
+    index = local_path(root, ".rtree/DECISION.md")
+    if not index.is_file():
+        return [], []
+    try:
+        lines = index.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return [], []
+    link = re.compile(
+        r"ADR-(?P<number>\d{4}).*?\]\((?:<)?(?P<path>[^)>]*\.decisions-files/[^)>]+)"
+    )
+    indexed: dict[str, tuple[str, str | None, int]] = {}
+    errors: list[str] = []
+    warnings: list[str] = []
+    for number, line in enumerate(lines, 1):
+        if "<!--" in line or "0000" in line:
+            continue
+        match = link.search(line)
+        if not match:
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        status = cells[1] if len(cells) > 1 else line
+        key = match.group("number")
+        indexed[key] = (match.group("path").removeprefix("./"),
+                        _decision_semantics(status), number)
+    directory = local_path(root, ".rtree/.decisions-files")
+    formal: dict[str, tuple[str, str | None, int]] = {}
+    if directory.is_dir():
+        for path in sorted(directory.glob("*.md")):
+            match = re.match(r"(?P<number>\d{4})-", path.name)
+            if not match or match.group("number") == "0000":
+                continue
+            actual, detail_line = _read_detail_state(path)
+            try:
+                text = path.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError):
+                text = ""
+            decision_state = None
+            for state_line in text.splitlines():
+                match_state = re.match(r"^\s*\*\*状态：\*\*\s*(.+)", state_line)
+                if match_state:
+                    decision_state = _decision_semantics(
+                        match_state.group(1).rstrip("\\")
+                    )
+                    break
+            formal[match.group("number")] = (
+                path.name, decision_state, detail_line or 1
+            )
+    for number, (target, indexed_state, line) in indexed.items():
+        expected = formal.get(number)
+        if expected is None:
+            errors.append(f"DECISION.md:{line} 指向缺失 ADR：{target}")
+            continue
+        if Path(target).name != expected[0]:
+            errors.append(f"ADR 编号/文件名不一致：DECISION.md:{line} {target}，"
+                          f"实际 {expected[0]}")
+        if (indexed_state and expected[1] and indexed_state != expected[1]
+                and indexed_state != "proposed"):
+            errors.append(f"ADR 状态冲突：DECISION.md:{line} 为 {indexed_state}，"
+                          f"{expected[0]}:{expected[2]} 为 {expected[1]}")
+    for number, (name, state, line) in formal.items():
+        if number not in indexed:
+            message = f"ADR 未登记：.rtree/.decisions-files/{name}:{line}"
+            if state in {"accepted", "superseded", "deprecated", "rolled-back"}:
+                errors.append(message)
+            elif state != "proposed":
+                warnings.append(message)
+    return errors, warnings
+
+
+def rtree_sync_check(path: str | Path) -> _Result:
+    """Report read-only heuristic reminders for synchronizing workflow docs."""
+    try:
+        root = project_root(path)
+        if not local_path(root, ".git").exists():
+            return {"ok": True, "branch": None, "changes": [],
+                    "suggestions": [], "summary": "工作区不是 Git 仓库，未发现可诊断变更。"}
+        changes = git_ops.worktree_changes(root)
+        if not changes:
+            return {"ok": True, "branch": current_branch(root), "changes": [],
+                    "suggestions": [], "summary": "工作区干净，无需同步提醒。"}
+        paths = {change["path"] for change in changes}
+        rtree_paths = {path for path in paths if path.startswith(".rtree/")}
+        state_paths = {path for path in rtree_paths if ".state-files/" in path}
+        decision_paths = {path for path in rtree_paths if ".decisions-files/" in path}
+        branch = current_branch(root)
+        mainline = branch == WORKFLOW_BRANCH
+        suggestions: list[dict[str, Any]] = []
+
+        source_paths = {path for path in paths if (
+            path.startswith(("src/", "templates/", "skills/"))
+            or ("/" not in path and path.endswith((".py", ".toml", ".yaml", ".yml")))
+        )}
+        if source_paths and not state_paths:
+            suggestions.append({"target": ".rtree/.state-files/",
+                                "reason": "源码、模板或 Skill 有变更但未更新功能详档。",
+                                "triggers": sorted(source_paths), "priority": "medium"})
+        if (state_paths or source_paths) and ".rtree/STATE.md" not in paths:
+            reason = ("同步 STATE.md 总索引。" if mainline else
+                      "特性分支暂缓改总索引，合回后再同步 STATE.md")
+            suggestions.append({"target": ".rtree/STATE.md", "reason": reason,
+                                "triggers": sorted(state_paths | source_paths),
+                                "priority": "high" if mainline else "low"})
+        formal_decisions = {path for path in decision_paths
+                            if not path.endswith("0000-adr-template.md")}
+        if formal_decisions and ".rtree/DECISION.md" not in paths:
+            suggestions.append({"target": ".rtree/DECISION.md",
+                                "reason": "ADR 文件已变更但决策索引未同步。",
+                                "triggers": sorted(formal_decisions), "priority": "high"})
+        structural = {change["path"] for change in changes
+                      if change["status"].startswith(("A", "D")) and
+                      change["path"].startswith(("src/", "templates/", "skills/"))}
+        if structural and ".rtree/OVERVIEW.md" not in paths:
+            suggestions.append({"target": ".rtree/OVERVIEW.md",
+                                "reason": "顶层源码、模板或 Skill 拓扑变更，建议检查 OVERVIEW.md。",
+                                "triggers": sorted(structural), "priority": "low"})
+        return {"ok": True, "branch": branch, "changes": changes,
+                "suggestions": suggestions,
+                "summary": f"检测到 {len(changes)} 项工作区变更，生成 {len(suggestions)} 条同步提醒。"}
+    except _ERRORS as exc:
+        return _failure(exc)
+
+
     errors: list[str] = []
     for label, probe in (
         ("尖端文件树", git_ops.tree_contains_workflow_metadata),
@@ -677,8 +907,30 @@ def _publish_gate_errors(root: Path, oid: str) -> list[str]:
     return errors
 
 
-def rtree_validate(path: str | Path) -> _Result:
+def _publish_gate_errors(root: Path, oid: str) -> list[str]:
+    errors: list[str] = []
+    for label, probe in (
+        ("尖端文件树", git_ops.tree_contains_workflow_metadata),
+        ("提交历史", git_ops.history_contains_workflow_metadata),
+    ):
+        try:
+            forbidden = probe(root, oid)
+        except _ERRORS as exc:
+            errors.append(f"{PUBLISH_BRANCH} {label}无法校验：{exc}")
+        else:
+            if forbidden:
+                errors.append(
+                    f"{PUBLISH_BRANCH} {label}含工作流元数据：{', '.join(forbidden)}"
+                )
+    return errors
+
+
+def rtree_validate(
+    path: str | Path, check_diff: bool = False, *, diff: bool | None = None
+) -> _Result:
     """Run read-only file, Markdown, hook, manifest, and drift gates."""
+    if diff is not None:
+        check_diff = diff
     errors: list[str] = []
     warnings: list[str] = []
     info: list[str] = []
@@ -695,6 +947,10 @@ def rtree_validate(path: str | Path) -> _Result:
         # With no valid manifest, still report current Markdown and hook drift.
         effective_model = model or GIT_MODEL_V2
         _check_documents(root, errors, metrics, git_model=effective_model)
+        state_errors, state_warnings = _state_cross_checks(root)
+        decision_errors, decision_warnings = _decision_cross_checks(root)
+        errors.extend(state_errors + decision_errors)
+        warnings.extend(state_warnings + decision_warnings)
         facts = detect(root)
         hooks: dict[str, str] = {}
         if model == GIT_MODEL_V2:
@@ -751,11 +1007,23 @@ def rtree_validate(path: str | Path) -> _Result:
         metrics["hooks_sha256"] = hooks
     except _ERRORS as exc:
         errors.append(str(exc))
+    info_payload: Any = info
+    if check_diff:
+        sync_check = rtree_sync_check(path)
+        if sync_check.get("ok"):
+            info_payload = {"messages": info, "sync_check": sync_check}
+            warnings.extend(
+                f"同步提醒：{item['target']}：{item['reason']}"
+                for item in sync_check.get("suggestions", [])
+            )
+        else:
+            warnings.append(f"同步诊断未完成：{sync_check.get('error', '未知错误')}")
+            info_payload = {"messages": info, "sync_check": sync_check}
     return {
         "ok": not errors,
         "errors": errors,
         "warnings": warnings,
-        "info": info,
+        "info": info_payload,
         "metrics": metrics,
     }
 
@@ -833,6 +1101,16 @@ def rtree_upgrade(
         if scratch.exists() and not scratch.is_file():
             raise WorkflowError(f"受管资产路径不是普通文件：{_SCRATCH_IGNORE}")
         scratch_data = None if scratch.exists() else documents()[_SCRATCH_IGNORE].read_bytes()
+        skill_source = _managed_documents().get(WORKFLOW_SKILL)
+        skill = local_path(root, WORKFLOW_SKILL)
+        if skill_source is not None and skill.exists() and not skill.is_file():
+            raise WorkflowError(f"受管资产路径不是普通文件：{WORKFLOW_SKILL}")
+        skill_data = (
+            skill_source.read_bytes()
+            if skill_source is not None and (
+                not skill.is_file() or skill.read_bytes() != skill_source.read_bytes()
+            ) else None
+        )
         agents = local_path(root, "AGENTS.md")
         patch: bytes | None = None
         if upgrade_root_agents and agents.is_file():
@@ -850,6 +1128,8 @@ def rtree_upgrade(
         proposed = [*branch_changes, *(f"git:hook:{hook}" for hook in hooks)]
         if scratch_data is not None:
             proposed.append(_SCRATCH_IGNORE)
+        if skill_data is not None:
+            proposed.append(WORKFLOW_SKILL)
         if patch is not None:
             proposed.append("AGENTS.md")
         if not destination.is_file() or destination.read_bytes() != data:
@@ -869,6 +1149,8 @@ def rtree_upgrade(
                 ))
             if scratch_data is not None and write_bytes(scratch, scratch_data):
                 changed.append(_SCRATCH_IGNORE)
+            if skill_data is not None and write_bytes(skill, skill_data):
+                changed.append(WORKFLOW_SKILL)
             if patch is not None and write_bytes(agents, patch):
                 changed.append("AGENTS.md")
             if write_bytes(destination, data):
