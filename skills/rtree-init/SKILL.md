@@ -24,11 +24,12 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 | `rtree_inspect` | 无 | 只读检查目标状态、项目事实、已有规则和 Git 状态，先看 `git.ancestor_root`。 |
 | `rtree_plan` | `mode`：`takeover`（默认）或 `non_invasive` | 只读预览初始化或接管，返回 `fingerprint`、`git_init`、保留项、写入项、迁移与冲突。 |
 | `rtree_apply` | `mode` 同上；`init_git`：布尔值，默认 `true`；`confirmed`：布尔值，默认 `false`；`expected_fingerprint`：非空字符串，A / B 必传 | 按已确认提案应用。 |
-| `rtree_validate` | 无 | 只读检查分支拓扑、纯净发布隔离和工作流门禁，无隐式修复。 |
+| `rtree_validate` | `diff`：可选布尔值，默认 `false` | 只读检查分支拓扑、纯净发布隔离和工作流门禁；`diff=true` 附带同步诊断，无隐式修复。 |
 | `rtree_upgrade` | `dry_run`、`upgrade_root_agents`：布尔值，默认均为 `false` | 预览或更新受管钩子和指纹，可选更新根入口受管内容。 |
 | `rtree_snapshot` | `message`：非空字符串，默认 `chore(rtree): snapshot workflow metadata` | 兼容入口，不作为 v2 初始化、日常研发留痕或纯净发布步骤。 |
 | `rtree_publish` | `source`、`version`、`upstream_commit`：可选字符串；`strategy`：`ff_only`（默认）或 `allow_clean_merge`；`dry_run`：布尔值，默认 `false` | 免切分支生成纯净发布提交，可成对打版本 Tag 或接纳纯净上游历史；不推送。 |
 | `rtree_archive_branch` | `branch`、`merge_commit`：必填字符串；`confirmed`：布尔值，默认 `false` | 人工确认后，在合回提交上打 `archive/<branch>` Tag 并原子删除本地短期分支。 |
+| `rtree_sync_check` | 无 | 只读诊断工作区差异与工作流文档同步情况，不修改文件。 |
 
 ## 双常驻分支
 
@@ -69,4 +70,4 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 - 简报目标路径、所走流程、门禁结果及实际提交或 Tag；预览不等于写入，失败时说明阻塞和下一步，不宣称成功。
 - 用仓库的 [MCP 配置示例](../../mcp-config.example.json) 注册服务，启动命令为 `python -m rtree_workflow mcp`。
 - 从源码运行时，将 `env.PYTHONPATH` 指向服务端仓库的 `src` 绝对路径；或用客户端启动服务的同一个 Python 环境执行 `python -m pip install -e .`，并移除该条 `env.PYTHONPATH`。若 GUI 找不到解释器，将 `command` 改为解释器绝对路径。
-- 确认可发现上表八个工具；启动失败先查解释器和包导入路径。标准输出专用于 MCP 协议，不拼接日志输出。
+- 确认可发现上表九个工具；启动失败先查解释器和包导入路径。标准输出专用于 MCP 协议，不拼接日志输出。

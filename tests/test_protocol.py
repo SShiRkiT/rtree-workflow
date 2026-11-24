@@ -105,6 +105,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(len(tools), 9)
         for tool in tools:
             with self.subTest(tool=tool["name"]):
+                self.assertTrue(tool["description"].strip())
+                self.assertIs(tool["inputSchema"]["additionalProperties"], False)
                 descriptor = json.dumps(
                     tool, ensure_ascii=False, separators=(",", ":"),
                 )
