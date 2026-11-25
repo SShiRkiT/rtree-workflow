@@ -1,5 +1,6 @@
 """Check the v2 CLI and MCP contracts without mutating a repository."""
 
+import inspect
 import io
 import json
 import os
@@ -169,10 +170,8 @@ class V2ContractTests(unittest.TestCase):
             "source": {"type": "string"},
             "version": {"type": "string"},
             "upstream_commit": {"type": "string"},
-            "strategy": {
-                "type": "string",
-                "enum": ["ff_only", "allow_clean_merge"],
-            },
+            "strategy": {"enum": ["ff_only", "allow_clean_merge"]},
+            "dry_run": {"type": "boolean"},
         })
         archive = schemas["rtree_archive_branch"]
         self.assertEqual(archive["type"], "object")
@@ -187,27 +186,101 @@ class V2ContractTests(unittest.TestCase):
             "confirmed": {"type": "boolean"},
         })
 
+    def test_mcp_schema_matches_public_engine_signatures(self) -> None:
+        tools = _rpc("tools/list")["result"]["tools"]
+        self.assertEqual(len(tools), 9)
+        engine_names = {
+            "rtree_publish": "publish",
+            "rtree_archive_branch": "archive_branch",
+        }
+        # The CLI compatibility alias and migration flag are not MCP inputs.
+        excluded = {
+            "rtree_validate": {"check_diff"},
+            "rtree_upgrade": {"migrate_to_v2"},
+        }
+        path_alias = {"root": "path"}
+        for tool in tools:
+            name = tool["name"]
+            with self.subTest(name=name):
+                operation = getattr(engine, engine_names.get(name, name))
+                parameters = inspect.signature(operation).parameters
+                aliases = path_alias if name in engine_names else {}
+                public = {
+                    aliases.get(key, key): parameter
+                    for key, parameter in parameters.items()
+                    if key not in excluded.get(name, ())
+                }
+                schema = tool["inputSchema"]
+                self.assertEqual(set(schema["properties"]), set(public))
+                required = {
+                    key for key, parameter in public.items()
+                    if parameter.default is inspect.Parameter.empty
+                }
+                self.assertEqual(set(schema["required"]), required)
+
     def test_mcp_forwards_options_and_serializes_results(self) -> None:
+        published = {"ok": True, "message": "纯净发布"}
         cases = [
-            ("publish", _PUBLISH_OPTIONS, {"ok": True, "message": "纯净发布"}),
+            ("publish", _PUBLISH_OPTIONS, published),
+            ("publish", {**_PUBLISH_OPTIONS, "dry_run": True}, published),
+            ("publish", {**_PUBLISH_OPTIONS, "dry_run": False}, published),
             ("archive_branch", _ARCHIVE_OPTIONS, {"ok": False}),
         ]
         for name, options, result in cases:
-            with self.subTest(name=name):
+            with self.subTest(name=name, dry_run=options.get("dry_run")):
                 with patch.object(
-                    engine, name, return_value=result, create=True,
+                    engine, name, return_value=result,
                 ) as operation:
                     response = _rpc(
                         "tools/call", name=f"rtree_{name}",
                         arguments={"path": _ROOT, **options},
                     )["result"]
-                expected = {**options, "dry_run": False} if name == "publish" else options
+                expected = options
+                if name == "publish":
+                    expected = {"dry_run": False, **options}
                 operation.assert_called_once_with(_ROOT, **expected)
                 self.assertEqual(response["structuredContent"], result)
                 self.assertEqual(response["isError"], not result["ok"])
                 self.assertEqual(
                     json.loads(response["content"][0]["text"]), result,
                 )
+
+    def test_mcp_rejects_invalid_publish_arguments(self) -> None:
+        cases = (
+            ("dry_run", "true", "dry_run must be boolean"),
+            ("dry_run", 1, "dry_run must be boolean"),
+            ("dry_run", None, "dry_run must be boolean"),
+            ("strategy", "unsupported", "Invalid option for strategy"),
+            ("strategy", 1, "Invalid option for strategy"),
+        )
+        for key, value, message in cases:
+            with self.subTest(key=key, value=value):
+                with patch.object(engine, "publish") as publish:
+                    response = _rpc(
+                        "tools/call", name="rtree_publish",
+                        arguments={"path": _ROOT, key: value},
+                    )
+                publish.assert_not_called()
+                self.assertEqual(response["error"], {
+                    "code": -32602, "message": message,
+                })
+
+    def test_mcp_rejects_blank_path_fingerprint_and_message(self) -> None:
+        cases = (
+            ("rtree_inspect", "path"),
+            ("rtree_apply", "expected_fingerprint"),
+            ("rtree_snapshot", "message"),
+        )
+        for name, key in cases:
+            for value in ("", "   "):
+                with self.subTest(name=name, key=key, value=value):
+                    response = _rpc(
+                        "tools/call", name=name,
+                        arguments={"path": _ROOT, key: value},
+                    )
+                    self.assertEqual(response["error"], {
+                        "code": -32602, "message": f"{key} cannot be empty",
+                    })
 
     def test_mcp_validates_required_archive_arguments(self) -> None:
         for key in ("branch", "merge_commit"):
@@ -240,6 +313,7 @@ class V2ContractTests(unittest.TestCase):
         for keyword in (
             "repo-publish", "rtree_publish", "rtree_archive_branch",
             "release-base/", "rtree.privateBackupRemote",
+            "upstream_commit", "allow_clean_merge",
         ):
             with self.subTest(keyword=keyword):
                 self.assertIn(keyword, skill)

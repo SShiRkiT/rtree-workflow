@@ -24,11 +24,12 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 | `rtree_inspect` | 无 | 只读检查目标状态、项目事实、已有规则和 Git 状态，先看 `git.ancestor_root`。 |
 | `rtree_plan` | `mode`：`takeover`（默认）或 `non_invasive` | 只读预览初始化或接管，返回 `fingerprint`、`git_init`、保留项、写入项、迁移与冲突。 |
 | `rtree_apply` | `mode` 同上；`init_git`：布尔值，默认 `true`；`confirmed`：布尔值，默认 `false`；`expected_fingerprint`：非空字符串，A / B 必传 | 按已确认提案应用。 |
-| `rtree_validate` | 无 | 只读检查分支拓扑、纯净发布隔离和工作流门禁，无隐式修复。 |
+| `rtree_validate` | `diff`：可选布尔值，默认 `false` | 只读检查分支拓扑、纯净发布隔离和工作流门禁；`diff=true` 附带同步诊断，无隐式修复。 |
 | `rtree_upgrade` | `dry_run`、`upgrade_root_agents`：布尔值，默认均为 `false` | 预览或更新受管钩子和指纹，可选更新根入口受管内容。 |
 | `rtree_snapshot` | `message`：非空字符串，默认 `chore(rtree): snapshot workflow metadata` | 兼容入口，不作为 v2 初始化、日常研发留痕或纯净发布步骤。 |
 | `rtree_publish` | `source`、`version`、`upstream_commit`：可选字符串；`strategy`：`ff_only`（默认）或 `allow_clean_merge`；`dry_run`：布尔值，默认 `false` | 免切分支生成纯净发布提交，可成对打版本 Tag 或接纳纯净上游历史；不推送。 |
 | `rtree_archive_branch` | `branch`、`merge_commit`：必填字符串；`confirmed`：布尔值，默认 `false` | 人工确认后，在合回提交上打 `archive/<branch>` Tag 并原子删除本地短期分支。 |
+| `rtree_sync_check` | 无 | 只读诊断工作区差异与工作流文档同步情况，不修改文件。 |
 
 ## 双常驻分支
 
@@ -64,9 +65,23 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 4. **禁止**对外部或客户远端执行 `git push --tags`。经授权后仅显式推送 `repo-publish:main` 与纯净版本 Tag，例如 `git push <remote> repo-publish:main refs/tags/vX.Y.Z`。不向客户推送 `release-base/*` 或 `archive/*`。
 5. 仅对确认属于私有备份的远端，用本地 `git config --add rtree.privateBackupRemote <remote>` 加入白名单；不得覆盖保护目标的拦截规则。启用 `pre-merge-commit` / `pre-push` 双钩子，检查远端、引用和提交范围；本地钩子不替代远端保护。
 
+### 外部 PR 与远端 main 超前处理 SOP
+
+外部协作者或 PR 合入远端 `main` 导致 `origin/main` 超前（或与本地 `repo-publish` 分叉）属于正常协作场景，**不必因此禁止合并 PR**，按以下任一合规路径处理：
+
+- **路径 1：先在远端合并 PR，再本地无损吸收（推荐，保留 PR 合并记录与作者归属）**
+  1. `git fetch <remote>` 拉取最新远端引用（不切 `repo-publish`）。
+  2. 在 `rtree-workflow` 执行 `git merge --no-ff <remote>/main` 吸收上游改动，解决冲突、按需同步 `.rtree/`，跑通测试与 `rtree_validate`（硬约束：`upstream_commit` 必须是研发来源提交的祖先）。
+  3. 预览双父纯净合并：调用 `rtree_publish(path, upstream_commit="<remote>/main", strategy="allow_clean_merge", dry_run=true)`，核对 `parents` 同时包含本地旧 `repo-publish` 与 `<remote>/main`，且 `tree` 无工作流元数据。
+  4. 确认后将 `dry_run` 改为 `false`（发版时一并传入 `version="vX.Y.Z"`），生成双父纯净提交推进 `repo-publish`。
+  5. 快进推送：`git push <remote> repo-publish:main`（发版时显式附带 `refs/tags/vX.Y.Z`，禁止 `--tags`）。
+- **路径 2：本地先吸收 PR 分支，再推送覆盖关闭**
+  - 先在 `rtree-workflow` 拉取并合入 PR 分支且验收通过 → 按常规 `rtree_publish(strategy="ff_only")` 生成纯净提交 → `git push <remote> repo-publish:main`。
+- **上游污染拦截**：若协作者在远端 `main` 误提交了 `.rtree/` 或根 `AGENTS.md`，`rtree_publish` 会因纯净历史检查而拒绝合并；须先在远端 `main` 清理或 Revert 后再执行路径 1，严禁 `--force` 强推或绕过钩子。
+
 ## 留痕与 stdio 接入
 
 - 简报目标路径、所走流程、门禁结果及实际提交或 Tag；预览不等于写入，失败时说明阻塞和下一步，不宣称成功。
 - 用仓库的 [MCP 配置示例](../../mcp-config.example.json) 注册服务，启动命令为 `python -m rtree_workflow mcp`。
 - 从源码运行时，将 `env.PYTHONPATH` 指向服务端仓库的 `src` 绝对路径；或用客户端启动服务的同一个 Python 环境执行 `python -m pip install -e .`，并移除该条 `env.PYTHONPATH`。若 GUI 找不到解释器，将 `command` 改为解释器绝对路径。
-- 确认可发现上表八个工具；启动失败先查解释器和包导入路径。标准输出专用于 MCP 协议，不拼接日志输出。
+- 确认可发现上表九个工具；启动失败先查解释器和包导入路径。标准输出专用于 MCP 协议，不拼接日志输出。

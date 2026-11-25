@@ -12,6 +12,8 @@ from .models import TEMPLATE_VERSION
 _Json = dict[str, Any]
 _PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
+# Keep these checks at runtime to conserve the MCP descriptor budget.
+_NON_BLANK_ARGUMENTS = frozenset({"path", "expected_fingerprint", "message"})
 _PATH = {
     "type": "string",
 }
@@ -103,18 +105,15 @@ _TOOLS = {
     ),
     "rtree_publish": Tool(
         publish,
-        "发布。"
-        ""
-        "",
+        "纯净发布。",
         {
             "path": _PATH,
             "source": {"type": "string"},
             "version": {"type": "string"},
             "upstream_commit": {"type": "string"},
-            "strategy": {
-                "type": "string",
-                "enum": ["ff_only", "allow_clean_merge"],
-            },
+            # The string enum already constrains the type.
+            "strategy": {"enum": ["ff_only", "allow_clean_merge"]},
+            "dry_run": {"type": "boolean"},
         },
     ),
     "rtree_archive_branch": Tool(
@@ -145,12 +144,7 @@ class RpcError(Exception):
         self.code = code
 
 
-def _tool_call(params: _Json) -> _Json:
-    name = params.get("name")
-    if not isinstance(name, str) or name not in _TOOLS:
-        raise RpcError(-32602, "未知工具 / Unknown tool")
-    tool = _TOOLS[name]
-    arguments = params.get("arguments", {})
+def _validate_args(tool: Tool, arguments: Any) -> _Json:
     if not isinstance(arguments, dict):
         raise RpcError(-32602, "arguments.path is required")
     for key in tool.required:
@@ -160,14 +154,27 @@ def _tool_call(params: _Json) -> _Json:
         spec = tool.properties.get(key)
         if spec is None:
             raise RpcError(-32602, f"Unknown argument: {key}")
-        if spec["type"] == "boolean" and not isinstance(value, bool):
+        value_type = spec.get("type")
+        if value_type == "boolean" and not isinstance(value, bool):
             raise RpcError(-32602, f"{key} must be boolean")
-        if spec["type"] == "string" and not isinstance(value, str):
+        if value_type == "string" and not isinstance(value, str):
             raise RpcError(-32602, f"{key} must be a string")
         if "enum" in spec and value not in spec["enum"]:
             raise RpcError(-32602, f"Invalid option for {key}")
-        if "minLength" in spec and not value.strip():
+        if (
+            (key in _NON_BLANK_ARGUMENTS or "minLength" in spec)
+            and not value.strip()
+        ):
             raise RpcError(-32602, f"{key} cannot be empty")
+    return arguments
+
+
+def _tool_call(params: _Json) -> _Json:
+    name = params.get("name")
+    if not isinstance(name, str) or name not in _TOOLS:
+        raise RpcError(-32602, "未知工具 / Unknown tool")
+    tool = _TOOLS[name]
+    arguments = _validate_args(tool, params.get("arguments", {}))
     options = {key: value for key, value in arguments.items() if key != "path"}
     result = tool.action(arguments["path"], **options)
     return {
