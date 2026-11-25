@@ -14,6 +14,8 @@
 | --- | --- | --- | --- |
 | `[x]` 已交付 | [01 模板与文档同步门禁](<01-templates-and-docs.md>) | 入口与概览收敛为 Skill 路由；验证源码模板下 `apply` 分发 Skill、`upgrade` 补建并迁移旧入口，保留用户自定义章节。 | ADR-0006；M03 模板与文档基线 |
 | `[x]` 已交付 | [02 校验与同步诊断](<02-validate-and-sync-check.md>) | 验证状态/ADR 交叉核对、只读差异诊断、`validate --diff` 非阻断提醒，以及 Engine、CLI、MCP 契约与描述符预算。 | ADR-0006；01 模板与文档契约 |
+| `[x]` 已交付 | [03 恢复 MCP 纯净发布预演参数](<03-fix-mcp-publish-dry-run.md>) | 恢复 `rtree_publish.dry_run` 与非空参数校验，补齐 Engine vs MCP 参数契约防回归测试并更新 Skill 速查表。 | ADR-0006；02 MCP 描述符门禁 |
+| `[x]` 已交付 | [04 补充外部 PR 与远端 main 超前处理 SOP](<04-skill-upstream-pr-sop.md>) | 在 `rtree-init` Skill 明确外部 PR 合并路径、`allow_clean_merge` 五步对齐 SOP 与上游污染拦截边界。 | ADR-0005；ADR-0006 |
 
 ## 阶段验收门禁
 

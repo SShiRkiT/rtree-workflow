@@ -313,6 +313,7 @@ class V2ContractTests(unittest.TestCase):
         for keyword in (
             "repo-publish", "rtree_publish", "rtree_archive_branch",
             "release-base/", "rtree.privateBackupRemote",
+            "upstream_commit", "allow_clean_merge",
         ):
             with self.subTest(keyword=keyword):
                 self.assertIn(keyword, skill)

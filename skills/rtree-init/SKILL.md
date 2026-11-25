@@ -65,6 +65,20 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 4. **禁止**对外部或客户远端执行 `git push --tags`。经授权后仅显式推送 `repo-publish:main` 与纯净版本 Tag，例如 `git push <remote> repo-publish:main refs/tags/vX.Y.Z`。不向客户推送 `release-base/*` 或 `archive/*`。
 5. 仅对确认属于私有备份的远端，用本地 `git config --add rtree.privateBackupRemote <remote>` 加入白名单；不得覆盖保护目标的拦截规则。启用 `pre-merge-commit` / `pre-push` 双钩子，检查远端、引用和提交范围；本地钩子不替代远端保护。
 
+### 外部 PR 与远端 main 超前处理 SOP
+
+外部协作者或 PR 合入远端 `main` 导致 `origin/main` 超前（或与本地 `repo-publish` 分叉）属于正常协作场景，**不必因此禁止合并 PR**，按以下任一合规路径处理：
+
+- **路径 1：先在远端合并 PR，再本地无损吸收（推荐，保留 PR 合并记录与作者归属）**
+  1. `git fetch <remote>` 拉取最新远端引用（不切 `repo-publish`）。
+  2. 在 `rtree-workflow` 执行 `git merge --no-ff <remote>/main` 吸收上游改动，解决冲突、按需同步 `.rtree/`，跑通测试与 `rtree_validate`（硬约束：`upstream_commit` 必须是研发来源提交的祖先）。
+  3. 预览双父纯净合并：调用 `rtree_publish(path, upstream_commit="<remote>/main", strategy="allow_clean_merge", dry_run=true)`，核对 `parents` 同时包含本地旧 `repo-publish` 与 `<remote>/main`，且 `tree` 无工作流元数据。
+  4. 确认后将 `dry_run` 改为 `false`（发版时一并传入 `version="vX.Y.Z"`），生成双父纯净提交推进 `repo-publish`。
+  5. 快进推送：`git push <remote> repo-publish:main`（发版时显式附带 `refs/tags/vX.Y.Z`，禁止 `--tags`）。
+- **路径 2：本地先吸收 PR 分支，再推送覆盖关闭**
+  - 先在 `rtree-workflow` 拉取并合入 PR 分支且验收通过 → 按常规 `rtree_publish(strategy="ff_only")` 生成纯净提交 → `git push <remote> repo-publish:main`。
+- **上游污染拦截**：若协作者在远端 `main` 误提交了 `.rtree/` 或根 `AGENTS.md`，`rtree_publish` 会因纯净历史检查而拒绝合并；须先在远端 `main` 清理或 Revert 后再执行路径 1，严禁 `--force` 强推或绕过钩子。
+
 ## 留痕与 stdio 接入
 
 - 简报目标路径、所走流程、门禁结果及实际提交或 Tag；预览不等于写入，失败时说明阻塞和下一步，不宣称成功。
