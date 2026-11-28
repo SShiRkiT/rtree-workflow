@@ -29,7 +29,9 @@ file-repo.
 
 [补充各顶层入口、生成物与禁止跨模块依赖的边界。]
 
-- `.rtree/.misc/`（可选）：迁移时无损承接既有项目的独有规范与项目级 Skill（如 `.rtree/.misc/.skill/`），无需默认创建。
+- [.misc/](<.misc/>) 可承接既有项目的独有规范与项目级 Skill。
+- 内部调研、内部维护说明、内部 Issue 等非公开资产必须且只能放在 [.scratch/](<.scratch/>)。经敏感信息检查的纯文本可跟踪入 `rtree-workflow`。正式状态、ADR 等继续使用各自的规范路径。
+- 诊断、沙箱和缓存等运行态只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，收尾清理。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等混淆目录和未登记运行态残留均报 error。
 
 ## 4. 核心数据流与业务主链路
 
@@ -48,7 +50,9 @@ file-repo.
 
 ## 6. rtree-workflow 文档同步与主从分工
 
-完整日常协作规范见目标项目本地 [`rtree-workflow` Skill](.rtree/.misc/.skill/rtree-workflow/SKILL.md)。主代理在任务启动前主动调用 `skill` 工具加载该 Skill；无法加载时读取上述本地兜底文件。
+完整日常协作规范见目标项目本地 [rtree-workflow Skill](<.misc/.skill/rtree-workflow/SKILL.md>)。主代理在任务启动前主动调用 `skill` 工具加载该 Skill；无法加载时读取上述本地兜底文件。
+
+每次正式发布前用 `rtree_publish(dry_run=true)` 核对完整树路径清单、违规、文件数与增删改，取得审批后才继续。允许发布的路径仍需人工审阅正文。
 
 | 文档 | 读取时机 | 事件驱动写入时机 |
 | --- | --- | --- |

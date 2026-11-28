@@ -107,8 +107,9 @@ class TemplatesV2Tests(unittest.TestCase):
             "`git push --tags`", "`pre-merge-commit`", "`pre-push`",
             "`archive/<branch>`", "`release-base/vX.Y.Z`", "`vX.Y.Z`",
             "`hotfix/*`", "本地钩子非权限边界", "分支保护",
-            "纯文本可跟踪入 `rtree-workflow`", ".scratch/.tmp/",
-            ".scratch/.gitignore",
+            "内部调研、内部维护说明、内部 Issue 等非公开资产",
+            "rtree_publish(dry_run=true)", "完整树路径清单、违规、文件数与增删改",
+            ".rtree/.scratch/.tmp/", "未登记运行态残留均为 error",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.canonical)
@@ -193,6 +194,59 @@ class TemplatesV2Tests(unittest.TestCase):
                     )
                     if newline == "\r\n":
                         self.assertNotIn("\n", upgraded.replace("\r\n", ""))
+
+    def test_upgrade_v20_agents_preserves_project_content(self) -> None:
+        old_row = (
+            "| 调研笔记与分析草稿 | [.scratch/](<.rtree/.scratch/>)"
+            "（纯文本可跟踪入 `rtree-workflow`，临时输出放 `.scratch/.tmp/`，"
+            "由 `.scratch/.gitignore` 忽略，提交前自查敏感信息） 客户资料先脱敏"
+            " | 内部流程 \\| 仅限项目组 |"
+        )
+        commands = (
+            "## 三、项目构建命令\n\n- `make WORKFLOW=workflow`\n\n"
+            f"```markdown\n{old_row}\n```\n\n"
+        )
+        appendix = (
+            "### 项目特有发布说明\n\n"
+            "- 使用 `deploy product`，经产品负责人许可。\n\n"
+            "- 演练走 `.rtree/.scratch/.tmp/`。\n\n"
+            f"<!-- {old_row} -->\n\n"
+        )
+        custom_row = "| 项目周报 | [调研归档](<.rtree/.scratch/>) | 按项目规则 |"
+        original = "\n".join(
+            old_row if "内部调研、内部维护说明" in line else line
+            for line in self.canonical.splitlines()
+            if "rtree_publish(dry_run=true)" not in line
+            and "未登记运行态残留均为 error" not in line
+        ).replace(
+            "## 三、常用工程命令速查", appendix + "## 三、常用工程命令速查",
+        ).replace(
+            "## 四、持续同步与提交门禁", commands + "## 四、持续同步与提交门禁",
+        ) + f"\n\n## 项目附录\n\n{custom_row}\n"
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=repr(newline)):
+                legacy = original.replace("\n", newline)
+                upgraded = _markdown.upgrade_agents(legacy, self.canonical)
+                self.assertIn("rtree_publish(dry_run=true)", upgraded)
+                self.assertIn("未登记运行态残留均为 error", upgraded)
+                self.assertIn(
+                    "只放 [.scratch/](<.rtree/.scratch/>)，正式状态和 ADR",
+                    upgraded,
+                )
+                self.assertIn("客户资料先脱敏 | 内部流程 \\| 仅限项目组", upgraded)
+                for preserved in (commands, appendix, custom_row):
+                    self.assertIn(preserved.replace("\n", newline), upgraded)
+                self.assertEqual(_markdown.agents_drift(upgraded), [])
+                self.assertEqual(
+                    _markdown.upgrade_agents(upgraded, self.canonical), upgraded,
+                )
+                if newline == "\r\n":
+                    self.assertNotIn("\n", upgraded.replace("\r\n", ""))
+
+    def test_bundled_workflow_skill_matches_repository_copy(self) -> None:
+        bundled = engine._managed_documents()[WORKFLOW_SKILL].read_bytes()
+        published = (_REPO / "skills/rtree-workflow/SKILL.md").read_bytes()
+        self.assertEqual(bundled, published)
 
     def test_upgrade_ignores_fenced_and_commented_legacy_content(self) -> None:
         custom = (

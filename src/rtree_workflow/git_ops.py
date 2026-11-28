@@ -1,10 +1,12 @@
 """Git operations that leave the user's checkout and index untouched."""
 
+import json
 import os
 import re
 import stat
 import subprocess
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 from ._files import (
@@ -17,7 +19,9 @@ from ._files import (
 )
 from .models import (
     ARCHIVE_TAG_PREFIX,
+    GIT_MODEL_V2,
     HOOK_NAMES,
+    MANIFEST_PATH,
     PRIVATE_BACKUP_REMOTE_CONFIG,
     PUBLISH_BRANCH,
     PUBLISH_REF,
@@ -27,6 +31,7 @@ from .models import (
     WORKFLOW_REF,
     WorkflowError,
 )
+from .policy import audit_paths, scan_root, validate_manifest
 
 _GIT_OVERRIDES = (
     "GIT_COMMON_DIR", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
@@ -34,6 +39,8 @@ _GIT_OVERRIDES = (
     "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_GRAFT_FILE",
     "GIT_SHALLOW_FILE",
 )
+LOCAL_EXCLUDE_RULE = "/dsh-orchestrator-model.md"
+LOCAL_EXCLUDE_CHANGE = "git:info/exclude"
 _METADATA_NAMES = ("AGENTS.md", ".rtree")
 _PROTECTED_BRANCHES = {WORKFLOW_BRANCH, PUBLISH_BRANCH, "main", "master"}
 _VERSION_PATTERN = re.compile(
@@ -222,6 +229,49 @@ def _absolute(root: Path, name: str) -> Path:
     return path if path.is_absolute() else root / path
 
 
+def ensure_local_model_exclude(
+    root: Path, *, dry_run: bool = False,
+) -> dict[str, object]:
+    """Ensure the repository-local rule while preserving existing bytes."""
+    status: dict[str, object] = {
+        "ok": False, "rule": LOCAL_EXCLUDE_RULE, "present": None,
+        "added": False,
+    }
+    try:
+        root = root.resolve()
+        assert_git_root(root)
+        common = _absolute(root, _text(root, "rev-parse", "--git-common-dir"))
+        if is_redirect(common):
+            raise WorkflowError(f"拒绝写入重定向的 Git 公共目录：{common}")
+        path = local_path(common, "info/exclude")
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:
+            content = b""
+        else:
+            if not stat.S_ISREG(mode):
+                raise WorkflowError(f"Git 排除规则路径不是普通文件：{path}")
+            content = path.read_bytes()
+        rule = LOCAL_EXCLUDE_RULE.encode("ascii")
+        lines = content.removeprefix(b"\xef\xbb\xbf").split(b"\n")
+        status["present"] = any(
+            line.removesuffix(b"\r").rstrip(b" ") == rule for line in lines
+        )
+        if not status["present"] and not dry_run:
+            # Keep the existing newline convention and add a separator if needed.
+            newline = b"\r\n" if b"\r\n" in content else b"\n"
+            separator = (
+                newline if content and not content.endswith(b"\n") else b""
+            )
+            updated = content + separator + rule + newline
+            status["added"] = write_bytes(path, updated)
+            status["present"] = True
+        status["ok"] = True
+    except (OSError, ValueError, WorkflowError) as exc:
+        status["error"] = f"无法处理 Git 本地排除规则：{exc}"
+    return status
+
+
 def hooks_directory(root: Path, *, for_write: bool = False) -> Path:
     """Resolve actual Git hook location; forbid shared custom write paths."""
     common = _absolute(root, _text(root, "rev-parse", "--git-common-dir"))
@@ -263,7 +313,7 @@ def _legacy_template(current: bytes, source: bytes) -> bool:
 
 
 def plan_hooks(
-    root: Path, previous: dict[str, str], *, upgrade: bool = False
+    root: Path, previous: dict[str, str | tuple[str, ...]], *, upgrade: bool = False
 ) -> tuple[Path, dict[str, bytes]]:
     """Preflight hook files; only replace known managed hook content."""
     directory = hooks_directory(root, for_write=True)
@@ -278,8 +328,13 @@ def plan_hooks(
         ):
             continue
         if old is not None and old != expected:
-            managed = sha256(old) == previous.get(name) or _legacy_template(
-                old, expected
+            known = previous.get(name, ())
+            if isinstance(known, str):
+                known = (known,)
+            managed = (
+                sha256(old) in known
+                or sha256(old.replace(b"\r\n", b"\n")) in known
+                or _legacy_template(old, expected)
             )
             if not upgrade or not managed:
                 raise WorkflowError(f"钩子内容冲突，请保留并人工处理：{target}")
@@ -577,17 +632,13 @@ def _git_with_index(
     return _checked(result)
 
 
-def _source_commit(root: Path, source: str | None) -> str:
+def _source_commit(root: Path, source: str | None, workflow: str) -> str:
     if source is None:
-        resolved = _resolve_commit(root, WORKFLOW_REF)
-        if resolved is None:
-            raise WorkflowError(f"缺少来源分支：{WORKFLOW_REF}")
-        return resolved
+        return workflow
     resolved = _resolve_commit(root, source)
     if resolved is None:
         raise WorkflowError(f"无法解析发布来源：{source}")
-    workflow = _resolve_commit(root, WORKFLOW_REF)
-    if workflow is not None and git_result(
+    if git_result(
         root, "merge-base", "--is-ancestor", resolved, workflow,
     ).returncode == 0:
         return resolved
@@ -613,16 +664,87 @@ def _remove_metadata_from_index(root: Path, index: Path) -> None:
             root, index, "update-index", "--force-remove", "--", path,
         )
     _git_with_index(
-        root, index, "rm", "--cached", "-r", "--ignore-unmatch", "--",
+        root, index, "rm", "--cached", "--force", "-r", "--ignore-unmatch", "--",
         *_METADATA_NAMES,
     )
 
 
-def _parents_have_clean_history(
-    root: Path, parents: list[str],
-) -> None:
-    for parent in parents:
-        _require_clean_history(root, parent, "发布父提交")
+def projected_paths(paths: Iterable[str]) -> list[str]:
+    """Exclude only the workflow metadata reserved by the v2 model."""
+    return [path for path in paths if path.split("/", 1)[0] not in _METADATA_NAMES]
+
+
+def tree_entries(root: Path, oid: str) -> dict[str, tuple[str, str, str]]:
+    """Map each Git leaf to its mode, type, and object ID."""
+    result = {}
+    for record in git(root, "ls-tree", "-r", "-z", oid, "--").split(b"\0"):
+        if record:
+            info, path = record.split(b"\t", 1)
+            mode, kind, object_id = info.decode("ascii").split()
+            result[path.decode("utf-8")] = (mode, kind, object_id)
+    return result
+
+
+def audit_history(root: Path, manifest: dict, oid: str) -> list[dict]:
+    """Report each distinct policy or metadata violation in public ancestry."""
+    _require_complete_history(root)
+    trees = _text(
+        root, "rev-list", "--format=%T", "--no-commit-header",
+        "--end-of-options", oid, "--",
+    ).splitlines()
+    paths = set()
+    metadata = set()
+    for tree in dict.fromkeys(trees):
+        paths.update(tree_entries(root, tree))
+        metadata.update(_metadata_in_tree(root, tree))
+    return [*audit_paths(manifest, sorted(paths)), *metadata_violations(metadata)]
+
+
+def metadata_violations(paths: Iterable[str]) -> list[dict]:
+    return [
+        {
+            "path": path,
+            "rule": "workflow_metadata",
+            "reason": "含工作流元数据",
+            "kind": "metadata",
+        }
+        for path in sorted(paths)
+    ]
+
+
+def _unique_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise WorkflowError(f"清单包含重复字段：{key}")
+        result[key] = value
+    return result
+
+
+def decode_manifest(data: bytes) -> dict:
+    """Read the same unambiguous JSON object from Git or disk."""
+    manifest = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique_json_keys)
+    if not isinstance(manifest, dict):
+        raise WorkflowError("清单必须是 JSON 对象。")
+    return manifest
+
+
+def publish_manifest(root: Path, workflow_oid: str) -> dict:
+    """Load the trusted policy from the pinned development tip."""
+    record = git(root, "ls-tree", "-z", workflow_oid, "--", MANIFEST_PATH)
+    if not record.startswith((b"100644 blob ", b"100755 blob ")):
+        raise WorkflowError(
+            f"研发主线缺少已提交的普通文件 {MANIFEST_PATH}，请运行 rtree_upgrade 并提交。"
+        )
+    oid = record.split(b"\t", 1)[0].decode("ascii").split()[2]
+    try:
+        manifest = decode_manifest(git(root, "cat-file", "blob", oid))
+        validate_manifest(manifest)
+    except (ValueError, WorkflowError) as exc:
+        raise WorkflowError(f"研发主线的发布策略无效：{exc}") from exc
+    if manifest.get("git_model") != GIT_MODEL_V2:
+        raise WorkflowError("请先升级至 v2 并提交研发主线发布策略。")
+    return manifest
 
 
 def _version_tags(root: Path, version: str) -> list[str]:
@@ -655,14 +777,21 @@ def publish_clean_tree(
         "changed": False,
         "tags": [],
         "dry_run": dry_run,
+        "audit": {"violations": []},
     }
     try:
         if strategy not in ("ff_only", "allow_clean_merge"):
             raise WorkflowError(f"不支持的发布策略：{strategy}")
         assert_git_root(root)
         _worktree_check(root, PUBLISH_REF)
-        source_oid = _source_commit(root, source)
-        previous = _resolve_commit(root, PUBLISH_REF)
+        workflow_oid = _direct_branch_commit(root, WORKFLOW_REF)
+        if workflow_oid is None:
+            raise WorkflowError(f"缺少可信策略来源：{WORKFLOW_REF}")
+        manifest = publish_manifest(root, workflow_oid)
+        source_oid = _source_commit(root, source, workflow_oid)
+        previous = _direct_branch_commit(root, PUBLISH_REF)
+        if previous is None:
+            raise WorkflowError(f"请先升级至 v2 并建立 {PUBLISH_BRANCH} 分支。")
         result["source_commit"] = source_oid
         result["previous_publish"] = previous
         tags = _version_tags(root, version) if version else []
@@ -686,11 +815,45 @@ def publish_clean_tree(
                 root, "merge-base", "--is-ancestor", upstream_oid, source_oid,
             ).returncode:
                 raise WorkflowError("上游提交未被研发来源吸收，拒绝纯净合并。")
-            _require_clean_history(root, upstream_oid, "上游")
             if upstream_oid not in parents:
                 parents.append(upstream_oid)
         result["parents"] = parents
-        _parents_have_clean_history(root, parents)
+        candidate = tree_entries(root, source_oid)
+        public = projected_paths(candidate)
+        prior = tree_entries(root, previous)
+        violations = [
+            {**item, "scope": "source"} for item in audit_paths(manifest, public)
+        ]
+        violations.extend(
+            {**item, "scope": "workspace_root"} for item in scan_root(root, manifest)
+        )
+        for parent in parents:
+            violations.extend(
+                {**item, "scope": "public_history", "parent": parent}
+                for item in audit_history(root, manifest, parent)
+            )
+        public_set = set(public)
+        delta = {
+            "added": sorted(public_set - prior.keys()),
+            "deleted": sorted(prior.keys() - public_set),
+            "modified": sorted(
+                path for path in public_set & prior.keys()
+                if candidate[path] != prior[path]
+            ),
+        }
+        result["audit"] = {
+            "policy_commit": workflow_oid,
+            "paths": sorted(public),
+            "file_count": len(public),
+            "diff": delta,
+            "violations": violations,
+        }
+        if violations:
+            details = "; ".join(
+                f"{item['scope']} {item['path']}: {item['reason']}"
+                for item in violations
+            )
+            raise WorkflowError(f"发布准入失败：{details}")
 
         with tempfile.TemporaryDirectory(prefix="rtree-index-") as temporary:
             index = Path(temporary) / "index"
@@ -698,6 +861,8 @@ def publish_clean_tree(
             _remove_metadata_from_index(root, index)
             tree = _git_with_index(root, index, "write-tree").decode("ascii").strip()
         result["tree"] = tree
+        if tree_entries(root, tree) != {path: candidate[path] for path in public}:
+            raise WorkflowError("生成的发布树与已审计的文件投影不一致。")
         if _metadata_in_tree(root, tree):
             raise WorkflowError("生成的发布树含工作流元数据。")
         if previous is not None and _tree_oid(root, previous) == tree:
@@ -715,8 +880,8 @@ def publish_clean_tree(
         result["tags"] = tags
         if not dry_run:
             commands = [
-                f"update refs/heads/{PUBLISH_BRANCH} {commit} "
-                f"{previous or '0' * 40}",
+                f"verify {WORKFLOW_REF} {workflow_oid}",
+                f"update {PUBLISH_REF} {commit} {previous}",
             ]
             if version:
                 commands.extend([

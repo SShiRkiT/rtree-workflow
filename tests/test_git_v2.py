@@ -1,21 +1,31 @@
 """Tests for v2 Git initialization, publication, and archival primitives."""
 
+import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from rtree_workflow.git_ops import (  # noqa: E402
     archive_branch,
+    ensure_local_model_exclude,
+    git_result,
     init_v2_repo,
     publish_clean_tree,
 )
-from rtree_workflow.models import PUBLISH_BRANCH, WORKFLOW_BRANCH  # noqa: E402
+from rtree_workflow.models import (  # noqa: E402
+    MANIFEST_PATH,
+    PUBLISH_BRANCH,
+    TEMPLATE_VERSION,
+    WORKFLOW_BRANCH,
+)
+from rtree_workflow.policy import default_sections  # noqa: E402
 
 
 class GitV2Tests(unittest.TestCase):
@@ -68,7 +78,101 @@ class GitV2Tests(unittest.TestCase):
         self.write("AGENTS.md", "rules\n")
         self.write(".rtree/STATE.md", "state\n")
         self.write("product.txt", "updated\n")
-        return self.commit(message, "AGENTS.md", ".rtree/STATE.md", "product.txt")
+        self.write(MANIFEST_PATH, json.dumps({
+            "template_version": TEMPLATE_VERSION,
+            "git_model": "v2",
+            **default_sections(),
+        }))
+        return self.commit(
+            message, "AGENTS.md", ".rtree/STATE.md", "product.txt", MANIFEST_PATH,
+        )
+
+    def test_local_model_exclude_for_missing_and_empty_file(self) -> None:
+        self.git("init", "-b", "main", "--template=")
+        exclude = self.root / ".git/info/exclude"
+        for create_empty in (False, True):
+            with self.subTest(create_empty=create_empty):
+                if create_empty:
+                    exclude.write_bytes(b"")
+                preview = ensure_local_model_exclude(self.root, dry_run=True)
+                self.assertEqual(preview, {
+                    "ok": True, "rule": "/dsh-orchestrator-model.md",
+                    "present": False, "added": False,
+                })
+                self.assertEqual(exclude.exists(), create_empty)
+                if create_empty:
+                    self.assertEqual(exclude.read_bytes(), b"")
+                applied = ensure_local_model_exclude(self.root)
+                self.assertTrue(applied["ok"], applied)
+                self.assertTrue(applied["present"])
+                self.assertTrue(applied["added"])
+                self.assertEqual(exclude.read_bytes(),
+                                 b"/dsh-orchestrator-model.md\n")
+
+        self.write("dsh-orchestrator-model.md", "local configuration\n")
+        self.write("nested/dsh-orchestrator-model.md", "project file\n")
+        self.assertEqual(self.git("check-ignore", "dsh-orchestrator-model.md"),
+                         "dsh-orchestrator-model.md")
+        self.assertEqual(git_result(
+            self.root, "check-ignore", "nested/dsh-orchestrator-model.md"
+        ).returncode, 1)
+
+    def test_local_model_exclude_preserves_user_rules_and_is_idempotent(self) -> None:
+        self.git("init", "-b", "main", "--template=")
+        exclude = self.root / ".git/info/exclude"
+        original = b"# Team rule\r\n/user-only/"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_bytes(original)
+        result = ensure_local_model_exclude(self.root)
+        self.assertTrue(result["added"], result)
+        expected = original + b"\r\n/dsh-orchestrator-model.md\r\n"
+        self.assertEqual(exclude.read_bytes(), expected)
+        for dry_run in (False, True):
+            repeated = ensure_local_model_exclude(self.root, dry_run=dry_run)
+            self.assertTrue(repeated["ok"], repeated)
+            self.assertTrue(repeated["present"])
+            self.assertFalse(repeated["added"])
+            self.assertEqual(exclude.read_bytes(), expected)
+
+    def test_local_model_exclude_uses_linked_worktree_common_git_dir(self) -> None:
+        self.init_repo()
+        linked = self.root / "linked checkout"
+        self.git("worktree", "add", "--detach", str(linked))
+        applied = ensure_local_model_exclude(linked)
+        self.assertTrue(applied["added"], applied)
+        self.assertTrue((linked / ".git").is_file())
+        self.assertEqual((self.root / ".git/info/exclude").read_bytes(),
+                         b"/dsh-orchestrator-model.md\n")
+        repeated = ensure_local_model_exclude(self.root)
+        self.assertTrue(repeated["present"], repeated)
+        self.assertFalse(repeated["added"])
+
+    def test_local_model_exclude_rejects_non_root_and_preserves_failed_write(
+        self,
+    ) -> None:
+        result = ensure_local_model_exclude(self.root)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("Git", result["error"])
+        self.assertFalse((self.root / ".git").exists())
+
+        self.git("init", "-b", "main", "--template=")
+        exclude = self.root / ".git/info/exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_bytes(b"/user-rule\n")
+        child = self.root / "child"
+        child.mkdir()
+        result = ensure_local_model_exclude(child)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("Git 工作区根目录", result["error"])
+
+        with patch("rtree_workflow._files.os.replace",
+                   side_effect=PermissionError("replacement denied")):
+            result = ensure_local_model_exclude(self.root)
+        self.assertFalse(result["ok"], result)
+        self.assertFalse(result["added"])
+        self.assertIn("replacement denied", result["error"])
+        self.assertEqual(exclude.read_bytes(), b"/user-rule\n")
+        self.assertEqual(list(exclude.parent.iterdir()), [exclude])
 
     def test_empty_init_has_shared_root_and_no_main(self) -> None:
         result = init_v2_repo(self.root)

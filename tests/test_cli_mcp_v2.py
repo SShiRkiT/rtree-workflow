@@ -4,6 +4,7 @@ import inspect
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -244,6 +245,36 @@ class V2ContractTests(unittest.TestCase):
                 self.assertEqual(
                     json.loads(response["content"][0]["text"]), result,
                 )
+
+    @unittest.skipUnless(shutil.which("git"), "Git executable not available")
+    def test_apply_mcp_and_upgrade_cli_report_local_exclude(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            proposal = _rpc(
+                "tools/call", name="rtree_plan", arguments={"path": directory},
+            )["result"]["structuredContent"]
+            response = _rpc(
+                "tools/call", name="rtree_apply", arguments={
+                    "path": directory, "confirmed": True,
+                    "expected_fingerprint": proposal["fingerprint"],
+                },
+            )["result"]
+            self.assertFalse(response["isError"], response)
+            applied = response["structuredContent"]
+            self.assertTrue(applied["local_exclude"]["added"])
+            self.assertEqual(json.loads(response["content"][0]["text"]), applied)
+
+            exclude = root / ".git/info/exclude"
+            exclude.write_bytes(b"/user-rule\n")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = cli.main(["upgrade", directory, "--dry-run", "--json"])
+            self.assertEqual(code, 0, output.getvalue())
+            preview = json.loads(output.getvalue())
+            self.assertIn("git:info/exclude", preview["proposed"])
+            self.assertFalse(preview["local_exclude"]["present"])
+            self.assertFalse(preview["local_exclude"]["added"])
+            self.assertEqual(exclude.read_bytes(), b"/user-rule\n")
 
     def test_mcp_rejects_invalid_publish_arguments(self) -> None:
         cases = (

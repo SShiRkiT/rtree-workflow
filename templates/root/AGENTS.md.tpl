@@ -16,7 +16,7 @@
 | 方向或边界取舍前 | [DECISION.md](.rtree/DECISION.md) 与相关 ADR |
 | 阶段任务树与功能详档 | [.state-files/](.rtree/.state-files/) |
 | 选型和决策动机 | [.decisions-files/](.rtree/.decisions-files/) |
-| 调研笔记与分析草稿 | [.scratch/](.rtree/.scratch/)（纯文本可跟踪入 `rtree-workflow`，临时输出放 `.scratch/.tmp/`，由 `.scratch/.gitignore` 忽略，提交前自查敏感信息） |
+| 内部调研、内部维护说明、内部 Issue 等非公开资产 | 只放 [.scratch/](.rtree/.scratch/)，正式状态和 ADR 仍走各自规范路径。 |
 | 项目专属流程触发时按需读取 | [`.rtree/.misc/`](.rtree/.misc/)（含本地 Skill，可扩展） |
 
 ## 二、Git 分支与纯净发布
@@ -25,6 +25,8 @@
 - `feat/*`、`fix/*`、`refactor/*` 从 `rtree-workflow` 切出，只维护各自的 `.rtree/.state-files/<stage>/<feat>.md`，不改总索引 `STATE.md`；验收合回后由 `rtree_archive_branch` 打 `archive/<branch>` 并归档。
 - 严禁将 `rtree-workflow` 直接合并到 `repo-publish` 或对外 `main`。用 `rtree_publish` 过滤发布，成对打 `vX.Y.Z` 与 `release-base/vX.Y.Z`；`hotfix/*` 从对应发布基线切出，流程见 `rtree-init` Skill。
 - 禁止对外执行 `git push --tags`，只显式推送 `repo-publish:main` 和对应版本 Tag。启用 `pre-merge-commit` 与 `pre-push`；本地钩子非权限边界，客户远端须启用分支保护。
+- 每次发布前用 `rtree_publish(dry_run=true)` 核对完整树路径清单、违规、文件数与增删改，取得审批后才正式发布。
+- 诊断、沙箱、缓存只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，结束时清理。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等混淆目录和未登记运行态残留均为 error。
 
 ## 三、常用工程命令速查
 

@@ -1,6 +1,6 @@
 """Constants and typed structures for the R-Tree core."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypedDict
 
@@ -10,7 +10,7 @@ PUBLISH_BRANCH = "repo-publish"
 PUBLISH_REF = f"refs/heads/{PUBLISH_BRANCH}"
 GIT_MODEL_V1 = "v1"
 GIT_MODEL_V2 = "v2"
-TEMPLATE_VERSION = "2.0.0"
+TEMPLATE_VERSION = "2.1.0"
 ARCHIVE_TAG_PREFIX = "archive/"
 RELEASE_BASE_TAG_PREFIX = "release-base/"
 PRIVATE_BACKUP_REMOTE_CONFIG = "rtree.privateBackupRemote"
@@ -81,6 +81,8 @@ class ManifestData(_ManifestGitFields):
     migrated_rules: list[Migration]
     managed_agents: bool
     templates_sha256: dict[str, str]
+    publish_policy: dict[str, object]
+    workspace_hygiene: dict[str, object]
 
 
 @dataclass
@@ -95,6 +97,8 @@ class Manifest:
     templates_sha256: dict[str, str]
     git_model: str = GIT_MODEL_V2
     publish_branch: str = PUBLISH_BRANCH
+    publish_policy: dict[str, object] = field(default_factory=dict)
+    workspace_hygiene: dict[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> ManifestData:
         """Return a JSON-ready manifest with an explicit Git model."""
@@ -107,6 +111,8 @@ class Manifest:
             "templates_sha256": self.templates_sha256.copy(),
             "git_model": self.git_model,
             "publish_branch": self.publish_branch,
+            "publish_policy": self.publish_policy.copy(),
+            "workspace_hygiene": self.workspace_hygiene.copy(),
         }
 
     @classmethod
@@ -125,6 +131,8 @@ class Manifest:
             templates_sha256=data["templates_sha256"].copy(),
             git_model=git_model,
             publish_branch=data.get("publish_branch", default_publish) or "",
+            publish_policy=dict(data.get("publish_policy", {})),
+            workspace_hygiene=dict(data.get("workspace_hygiene", {})),
         )
 
 
