@@ -21,7 +21,8 @@ rtree-workflow 为 Git 项目提供可跨会话恢复的 Agent 编排方式：�
 
 - [AGENTS.md](<../AGENTS.md>) 和目标项目根入口只保留流程与指向；完整读写矩阵、主从责任和收尾核验由 Skill 统一承载。
 - [templates/](<../templates/>) 提供入口、`.rtree/` 文档和 Git 双钩子模板；`.rtree/.misc/.skill/` 可随模板复制项目级 Skill，作为本地兜底。
-- `.rtree/.scratch/` 允许跟踪纯文本调研和分析草稿，临时输出由 `.scratch/.gitignore` 忽略，提交前检查敏感信息。
+- 内部调研、内部维护说明、内部 Issue 等非公开资产必须且只能放在 [.scratch/](<.scratch/>)。经敏感信息检查的纯文本可跟踪入 `rtree-workflow`。正式状态、ADR、术语和项目规范仍走各自规范路径。
+- 诊断、沙箱和缓存等运行态只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，收尾清理。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等混淆目录和未登记运行态残留均报 error。
 
 ## Git 隔离与最小闭环
 
@@ -30,4 +31,5 @@ rtree-workflow 为 Git 项目提供可跨会话恢复的 Agent 编排方式：�
 1. **Bootstrap**：检查路径冲突，按模板建立入口、索引、详档和钩子。
 2. **Resume**：按 Skill 的读时机恢复焦点、依赖、边界和验收方式。
 3. **Execute**：主代理拆树并行派工，子代理独占文件边界，按事件即时留痕。
-4. **Sync & Commit**：主代理运行只读同步诊断，核对已更新文件、暂缓原因和责任节点，再提交研发历史。
+4. **Sync & Commit** 运行只读同步诊断，核对已更新文件、暂缓原因和责任节点，再提交研发历史。
+5. **Publish** 每次调用 `rtree_publish(dry_run=true)` 核对完整树路径清单、违规、文件数与增删改，依据当次预演取得正式发布审批。允许路径内的正文仍需人工审阅。

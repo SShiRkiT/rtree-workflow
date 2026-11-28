@@ -11,14 +11,16 @@
 | 术语或实体边界有歧义 | [CONTEXT.md](<.rtree/CONTEXT.md>) |
 | 方向或边界取舍前 | [DECISION.md](<.rtree/DECISION.md>) 与 [ADR](<.rtree/.decisions-files/>) |
 | 阶段与叶子任务的范围、证据 | [.state-files/](<.rtree/.state-files/>) |
-| 调研与草稿 | [.scratch/](<.rtree/.scratch/>)（纯文本可跟踪，临时输出放 `.scratch/.tmp/`，由 `.scratch/.gitignore` 忽略） |
+| 内部调研、内部维护说明、内部 Issue 等非公开资产 | 只放 [.scratch/](<.rtree/.scratch/>)，正式状态和 ADR 仍走各自规范路径。 |
 | 项目专属规范 | [`.rtree/.misc/`](<.rtree/.misc/>)（按需） |
 
 ## 二、Git 分支与纯净发布
 
 - `rtree-workflow` 是全量研发与私有备份主线；`repo-publish` 不含根 `AGENTS.md` 和 `.rtree/`，映射对外 `main`。
 - `feat/*`、`fix/*`、`refactor/*` 从 `rtree-workflow` 切出；合回并验收后由 `rtree_archive_branch` 归档。
-- 严禁将研发历史直接合入发布线。发布、热修及防误推操作见 [rtree-init Skill](<skills/rtree-init/SKILL.md>)；不得对客户远端执行 `git push --tags`。
+- 严禁将研发历史直接合入发布线，不得对客户远端执行 `git push --tags`。详见 [rtree-init Skill](<skills/rtree-init/SKILL.md>)。
+- 每次发布前用 `rtree_publish(dry_run=true)` 核对完整树路径清单、违规、文件数与增删改，取得审批后才正式发布。
+- 诊断、沙箱、缓存只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，结束时清理。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等混淆目录和未登记运行态残留均为 error。
 
 ## 三、常用工程命令
 

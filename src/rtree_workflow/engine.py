@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _markdown, git_ops
+from .policy import audit_paths, default_sections, scan_root, validate_manifest
 from ._files import (
     documents,
     files_under,
@@ -74,6 +75,30 @@ _V1_HOOK_HASHES = {
 }
 
 
+_V2_LEGACY_HOOK_HASHES = {
+    "pre-merge-commit": "8862b76a8cf370e7823b55b83f7801b3ce6da425ef00e07fb8c6b19ca0fa5f91",
+    "pre-push": "58142249d36bf7758e36a1daeb2d126590f9781a192df2942c8d6cd5c93f50bb",
+}
+
+
+def _policy_sections(previous: _Result, status: str) -> dict[str, dict[str, object]]:
+    """Fill missing sections only in a new or known legacy manifest."""
+    if status == "invalid":
+        raise WorkflowError(f"清单无效，请人工修复：{MANIFEST_PATH}")
+    version = previous.get("template_version")
+    sections = default_sections()
+    if status == "present":
+        if version == TEMPLATE_VERSION:
+            validate_manifest(previous)
+        elif version not in (_V1_TEMPLATE_VERSION, "2.0.0"):
+            raise WorkflowError(f"不支持升级清单模板版本：{version!r}")
+        for name in sections:
+            if name in previous:
+                sections[name] = previous[name]
+    validate_manifest({"template_version": TEMPLATE_VERSION, **sections})
+    return sections
+
+
 def _manifest(root: Path) -> tuple[_Result, str]:
     path = local_path(root, MANIFEST_PATH)
     if not path.exists():
@@ -81,12 +106,9 @@ def _manifest(root: Path) -> tuple[_Result, str]:
     if not path.is_file():
         raise WorkflowError(f"清单路径不是普通文件：{MANIFEST_PATH}")
     try:
-        content = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (UnicodeError, ValueError):
+        return git_ops.decode_manifest(path.read_bytes()), "present"
+    except (ValueError, WorkflowError):
         return {}, "invalid"
-    if not isinstance(content, dict):
-        return {}, "invalid"
-    return content, "present"
 
 
 def _hashes(value: Any) -> dict[str, str]:
@@ -147,6 +169,7 @@ def _manifest_data(
     git_model: str = GIT_MODEL_V2,
     migrations: list[Migration] | None = None,
     managed_agents: bool | None = None,
+    policy_sections: dict[str, dict[str, object]] | None = None,
 ) -> ManifestData:
     records = _migration_history(previous.get("migrated_rules"))
     for migration in migrations or []:
@@ -156,6 +179,9 @@ def _manifest_data(
             for item in records
         ):
             records.append(migration)
+    sections = policy_sections if policy_sections is not None else _policy_sections(
+        previous, "present" if previous else "missing",
+    )
     return Manifest(
         template_version=TEMPLATE_VERSION,
         branch=WORKFLOW_BRANCH,
@@ -168,6 +194,8 @@ def _manifest_data(
         templates_sha256=_template_hashes(),
         git_model=git_model,
         publish_branch=PUBLISH_BRANCH if git_model == GIT_MODEL_V2 else "",
+        publish_policy=sections["publish_policy"],
+        workspace_hygiene=sections["workspace_hygiene"],
     ).to_dict()
 
 
@@ -333,8 +361,11 @@ def _proposal(root: Path, mode: Mode) -> _Result:
                 retain.append(name)
         else:
             create.append(name)
-    if status["manifest"]["status"] == "invalid":
-        conflicts.append(f"清单无效，请先检查或升级：{MANIFEST_PATH}")
+    sections = None
+    try:
+        sections = _policy_sections(previous, status["manifest"]["status"])
+    except WorkflowError as exc:
+        conflicts.append(str(exc))
     if status["manifest"]["status"] == "missing":
         create.append(MANIFEST_PATH)
     elif status["manifest"]["status"] == "present":
@@ -388,7 +419,9 @@ def _proposal(root: Path, mode: Mode) -> _Result:
             "git_init": git_init,
             "needs_confirmation": bool(unmanaged), "warnings": warnings,
             "conflicts": conflicts,
-            "fingerprint": sha256(_json_bytes([mode, status]))}
+            "template_version": TEMPLATE_VERSION,
+            **(sections or {}),
+            "fingerprint": sha256(_json_bytes([mode, status, sections]))}
 
 
 def rtree_plan(path: str | Path, mode: Mode = "takeover") -> _Result:
@@ -419,12 +452,12 @@ def publish(
     """Publish the product tree and optional version tags on the clean line."""
     try:
         path = _git_project_root(root)
-        manifest, state = _manifest(path)
-        if state == "invalid":
-            raise WorkflowError(f"清单无效，请先检查或升级：{MANIFEST_PATH}")
-        if (state == "present" and _git_model(manifest) == GIT_MODEL_V1
-                or ref_commit(path, PUBLISH_REF) is None):
+        if ref_commit(path, PUBLISH_REF) is None:
             raise WorkflowError(f"请先升级至 v2 并建立 {PUBLISH_BRANCH} 分支。")
+        workflow = ref_commit(path, WORKFLOW_REF)
+        if workflow is None:
+            raise WorkflowError(f"缺少可信策略来源：{WORKFLOW_BRANCH}")
+        git_ops.publish_manifest(path, workflow)
         return git_ops.publish_clean_tree(
             path,
             source=source,
@@ -434,7 +467,7 @@ def publish(
             dry_run=dry_run,
         )
     except _ERRORS as exc:
-        return _failure(exc)
+        return {**_failure(exc), "dry_run": dry_run, "audit": {"violations": []}}
 
 
 def archive_branch(
@@ -492,6 +525,7 @@ def rtree_apply(
     """Apply a preflighted proposal; archive original rules before writing."""
     changed: list[str] = []
     plan: _Result = {}
+    local_exclude = None
     try:
         root = project_root(path)
         plan = _proposal(root, mode)
@@ -537,6 +571,11 @@ def rtree_apply(
                     changed.append(f"git:branch:{name}")
         if git_repo:
             directory, hooks = plan_hooks(root, {})
+            local_exclude = git_ops.ensure_local_model_exclude(root)
+            if not local_exclude["ok"]:
+                raise WorkflowError(str(local_exclude["error"]))
+            if local_exclude["added"]:
+                changed.append(git_ops.LOCAL_EXCLUDE_CHANGE)
         for migration in plan["migrations"]:
             source = local_path(root, migration["source"])
             archive = local_path(root, migration["destination"])
@@ -573,16 +612,17 @@ def rtree_apply(
             git_model=GIT_MODEL_V2,
             migrations=plan["migrations"],
             managed_agents=managed,
+            policy_sections={name: plan[name] for name in default_sections()},
         )
         if write_bytes(local_path(root, MANIFEST_PATH), _json_bytes(manifest)):
             changed.append(MANIFEST_PATH)
         todo = _semantic_todos(root, facts)
         return {"ok": True, "needs_confirmation": False, "plan": plan,
                 "changed": changed, "semantic_todos": todo,
-                "manifest": manifest}
+                "manifest": manifest, "local_exclude": local_exclude}
     except _ERRORS as exc:
         return {**_failure(exc), "changed": changed, "plan": plan,
-                "needs_confirmation": False}
+                "needs_confirmation": False, "local_exclude": local_exclude}
 
 
 def _validate_manifest(
@@ -838,22 +878,51 @@ def _decision_cross_checks(root: Path) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def _workspace_policy_audit(
+    root: Path, manifest: _Result, changes: list[dict[str, str]],
+) -> list[dict]:
+    violations = [
+        {**item, "scope": "workspace_root"} for item in scan_root(root, manifest)
+    ]
+    for scope in ("staged", "unstaged", "untracked"):
+        paths = git_ops.projected_paths({
+            item["path"] for item in changes
+            if item["scope"] == scope and not item["status"].startswith("D")
+        })
+        violations.extend(
+            {**item, "scope": scope} for item in audit_paths(manifest, sorted(paths))
+        )
+    return violations
+
+
+def _policy_error(item: dict) -> str:
+    return f"发布策略违规（{item['scope']}）{item['path']}：{item['reason']}"
+
+
 def rtree_sync_check(path: str | Path) -> _Result:
-    """Report read-only heuristic reminders for synchronizing workflow docs."""
+    """Report workspace policy violations and read-only synchronization reminders."""
     try:
         root = project_root(path)
-        if not local_path(root, ".git").exists():
-            return {"ok": True, "branch": None, "changes": [],
-                    "suggestions": [], "summary": "工作区不是 Git 仓库，未发现可诊断变更。"}
-        changes = git_ops.worktree_changes(root)
-        if not changes:
-            return {"ok": True, "branch": current_branch(root), "changes": [],
-                    "suggestions": [], "summary": "工作区干净，无需同步提醒。"}
+        git_repo = local_path(root, ".git").exists()
+        changes = git_ops.worktree_changes(root) if git_repo else []
+        branch = current_branch(root) if git_repo else None
+        manifest, status = _manifest(root)
+        violations = []
+        try:
+            if status == "missing" and not git_repo:
+                manifest = {"template_version": TEMPLATE_VERSION, **default_sections()}
+            validate_manifest(manifest)
+            violations = _workspace_policy_audit(root, manifest, changes)
+            if git_repo:
+                violations.extend(_committed_policy_audit(root, manifest))
+        except WorkflowError as exc:
+            policy_error = str(exc)
+        else:
+            policy_error = None
         paths = {change["path"] for change in changes}
         rtree_paths = {path for path in paths if path.startswith(".rtree/")}
         state_paths = {path for path in rtree_paths if ".state-files/" in path}
         decision_paths = {path for path in rtree_paths if ".decisions-files/" in path}
-        branch = current_branch(root)
         mainline = branch == WORKFLOW_BRANCH
         suggestions: list[dict[str, Any]] = []
 
@@ -884,27 +953,51 @@ def rtree_sync_check(path: str | Path) -> _Result:
             suggestions.append({"target": ".rtree/OVERVIEW.md",
                                 "reason": "顶层源码、模板或 Skill 拓扑变更，建议检查 OVERVIEW.md。",
                                 "triggers": sorted(structural), "priority": "low"})
-        return {"ok": True, "branch": branch, "changes": changes,
-                "suggestions": suggestions,
-                "summary": f"检测到 {len(changes)} 项工作区变更，生成 {len(suggestions)} 条同步提醒。"}
+        errors = [_policy_error(item) for item in violations]
+        if policy_error:
+            errors.insert(0, policy_error)
+        summary = f"检测到 {len(changes)} 项工作区变更，生成 {len(suggestions)} 条同步提醒。"
+        if errors:
+            summary += " 发布策略门禁未通过，请升级清单或清理违规路径后重新检查。"
+        elif not changes:
+            summary = "工作区干净，无需同步提醒。" if git_repo else (
+                "工作区不是 Git 仓库，未发现可诊断变更。"
+            )
+        return {
+            "ok": not errors, "branch": branch, "changes": changes,
+            "suggestions": suggestions, "summary": summary,
+            "violations": violations, "errors": errors,
+            **({"error": "；".join(errors)} if errors else {}),
+        }
     except _ERRORS as exc:
         return _failure(exc)
 
 
-    errors: list[str] = []
-    for label, probe in (
-        ("尖端文件树", git_ops.tree_contains_workflow_metadata),
-        ("提交历史", git_ops.history_contains_workflow_metadata),
-    ):
-        try:
-            forbidden = probe(root, oid)
-        except _ERRORS as exc:
-            errors.append(f"{PUBLISH_BRANCH} {label}无法校验：{exc}")
-        else:
-            if forbidden:
-                paths = ", ".join(forbidden)
-                errors.append(f"{PUBLISH_BRANCH} {label}含工作流元数据：{paths}")
-    return errors
+def _committed_policy_audit(root: Path, manifest: _Result) -> list[dict]:
+    violations = []
+    workflow = ref_commit(root, WORKFLOW_REF)
+    publish_oid = ref_commit(root, PUBLISH_REF)
+    head = ref_commit(root, "HEAD")
+    for scope, oid in (("development_tip", workflow), ("checkout", head)):
+        if oid is None or (scope == "checkout" and oid in (workflow, publish_oid)):
+            continue
+        paths = git_ops.projected_paths(git_ops.tree_entries(root, oid))
+        violations.extend({**item, "scope": scope} for item in audit_paths(manifest, paths))
+    if publish_oid is not None:
+        public_paths = git_ops.tree_entries(root, publish_oid)
+        tip = [
+            *audit_paths(manifest, public_paths),
+            *git_ops.metadata_violations(
+                git_ops.tree_contains_workflow_metadata(root, publish_oid)
+            ),
+        ]
+        violations.extend({**item, "scope": "publish_tip"} for item in tip)
+        violations.extend(
+            {**item, "scope": "publish_history"}
+            for item in git_ops.audit_history(root, manifest, publish_oid)
+            if item not in tip
+        )
+    return violations
 
 
 def _publish_gate_errors(root: Path, oid: str) -> list[str]:
@@ -935,6 +1028,7 @@ def rtree_validate(
     warnings: list[str] = []
     info: list[str] = []
     metrics: _Result = {"line_counts": {}, "line_limits": LINE_LIMITS.copy()}
+    violations: list[dict] = []
     try:
         root = project_root(path)
         manifest, status = _manifest(root)
@@ -1004,6 +1098,19 @@ def rtree_validate(
         else:
             warnings.append("非 Git 仓库，跳过双钩子校验。")
         errors.extend(_validate_manifest(root, hooks, manifest, status, effective_model))
+        if status == "present" and not (
+            model == GIT_MODEL_V1
+            and manifest.get("template_version") == _V1_TEMPLATE_VERSION
+        ):
+            validate_manifest(manifest)
+            changes = git_ops.worktree_changes(root) if facts.state == "GitRepo" else []
+            violations = _workspace_policy_audit(root, manifest, changes)
+            if facts.state == "GitRepo":
+                violations.extend(_committed_policy_audit(root, manifest))
+            errors.extend(
+                _policy_error(item) for item in violations
+                if item.get("kind") != "metadata"
+            )
         metrics["hooks_sha256"] = hooks
     except _ERRORS as exc:
         errors.append(str(exc))
@@ -1025,6 +1132,7 @@ def rtree_validate(
         "warnings": warnings,
         "info": info_payload,
         "metrics": metrics,
+        "violations": violations,
     }
 
 
@@ -1059,10 +1167,12 @@ def rtree_upgrade(
 ) -> _Result:
     """Refresh managed assets and optionally migrate the old Git model."""
     changed: list[str] = []
+    local_exclude = None
     try:
         root = project_root(path)
         facts = detect(root)
         previous, status = _manifest(root)
+        sections = _policy_sections(previous, status)
         hooks: dict[str, bytes] = {}
         hashes: dict[str, str] = {}
         git_repo = facts.state == "GitRepo"
@@ -1074,7 +1184,10 @@ def rtree_upgrade(
             publish_oid = ref_commit(root, PUBLISH_REF)
             directory, hooks = plan_hooks(
                 root,
-                {**_V1_HOOK_HASHES, **_hashes(previous.get("hooks_sha256"))},
+                {
+                    name: (digest, _V2_LEGACY_HOOK_HASHES[name])
+                    for name, digest in _V1_HOOK_HASHES.items()
+                },
                 upgrade=True,
             )
             hashes = {
@@ -1122,7 +1235,9 @@ def rtree_upgrade(
             next_text = _markdown.upgrade_agents(text, canonical)
             if next_text != text:
                 patch = bom + next_text.encode("utf-8")
-        manifest = _manifest_data(previous, hashes, git_model=model)
+        manifest = _manifest_data(
+            previous, hashes, git_model=model, policy_sections=sections,
+        )
         data = _json_bytes(manifest)
         destination = local_path(root, MANIFEST_PATH)
         proposed = [*branch_changes, *(f"git:hook:{hook}" for hook in hooks)]
@@ -1134,6 +1249,14 @@ def rtree_upgrade(
             proposed.append("AGENTS.md")
         if not destination.is_file() or destination.read_bytes() != data:
             proposed.append(MANIFEST_PATH)
+        if git_repo:
+            local_exclude = git_ops.ensure_local_model_exclude(root, dry_run=dry_run)
+            if not local_exclude["ok"]:
+                raise WorkflowError(str(local_exclude["error"]))
+            if local_exclude["added"] or not local_exclude["present"]:
+                proposed.insert(0, git_ops.LOCAL_EXCLUDE_CHANGE)
+            if local_exclude["added"]:
+                changed.append(git_ops.LOCAL_EXCLUDE_CHANGE)
         if not dry_run:
             if base is not None and branch_changes:
                 if workflow_oid is None:
@@ -1156,9 +1279,11 @@ def rtree_upgrade(
             if write_bytes(destination, data):
                 changed.append(MANIFEST_PATH)
         return {"ok": True, "dry_run": dry_run, "proposed": proposed,
-                "changed": changed, "manifest": manifest}
+                "changed": changed, "manifest": manifest,
+                "local_exclude": local_exclude}
     except _ERRORS as exc:
-        return {**_failure(exc), "dry_run": dry_run, "changed": changed}
+        return {**_failure(exc), "dry_run": dry_run, "changed": changed,
+                "local_exclude": local_exclude}
 
 
 def _snapshot_v2(

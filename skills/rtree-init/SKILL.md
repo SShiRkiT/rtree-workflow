@@ -35,7 +35,9 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 
 - `rtree-workflow` 为全量研发主线，跟踪项目本体、根 `AGENTS.md` 与 `.rtree/`。新仓不建本地 `main`；接管时从原 `main` 的接管基线建立研发线，不改原 `main`。
 - `repo-publish` 为纯净对外发布分支，不含根 `AGENTS.md` 和 `.rtree/`，映射远端 `main`。接管时保留与上游的共同祖先，不另建孤儿发布线；发现接管基线或上游历史已含元数据时停下核实，不改写历史。
-- `.rtree/.scratch/` 下的调研笔记和分析草稿等纯文本可以跟踪入 `rtree-workflow`。临时大文件放 `.rtree/.scratch/.tmp/`，由 `.rtree/.scratch/.gitignore` 忽略；提交前仍须检查敏感信息。
+- 内部调研、内部维护说明、内部 Issue 等非公开资产必须且只能放 `.rtree/.scratch/`。经过敏感信息检查的纯文本可跟踪入 `rtree-workflow`。正式项目状态和 ADR 仍走各自规范路径。
+- 诊断、沙箱、缓存等运行态只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，收尾清理。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等混淆目录与未登记运行态残留均报 error。
+- 初始化、接管和实际升级会在目标仓库的 `.git/info/exclude` 按需添加 `/dsh-orchestrator-model.md`，保留已有规则。关联工作树共用这份本地配置。升级的 `dry_run=true` 只预览，`local_exclude` 返回规则是否存在及本次是否新增。该规则仅作用于未跟踪的根目录文件，已有跟踪状态和提交仍按原有 Git 与发布规则处理。
 
 ## A / B. 初始化或接管
 
@@ -44,13 +46,15 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 3. 调 `rtree_plan(path, mode="takeover")`，展示建仓范围、双常驻分支、钩子和冲突，列明无损迁至 `.rtree/.misc/.skill/` 的原路径、归档路径与追踪状态。
 4. 用户确认当前提案后调用 `rtree_apply(path, mode="takeover", confirmed=true, expected_fingerprint=<plan.fingerprint>, init_git=<已确认选项>)`。复用目标自身 Git 仓库或获准新建时用 `true`，明确跳过建仓时用 `false`；不得覆盖无法核对的原件。
 5. 只填写工具渲染或明确标出的语义区块：`.rtree/OVERVIEW.md` 记录目标和全景，`.rtree/CONTEXT.md` 记录已证实的术语，`.rtree/STATE.md` 记录首阶段交付和阻塞，`README.md` 记录已证实的用法。保留模板、指纹、受管段落和已有业务文本；接管时可登记项目专属 Skill 的实际路径。
-6. 调 `rtree_validate(path)`。在目标 Git 仓库通过门禁后，核对范围，在 `rtree-workflow` 上按验收提交代码和工作流元数据，不另做独立快照。目标仍非 Git 仓库时，仅报告文件流程和校验。
+6. 按 C.4 核对目标项目的发布策略与工作区卫生配置。调 `rtree_validate(path)`。在目标 Git 仓库通过门禁后，核对范围，在 `rtree-workflow` 上按验收提交代码和工作流元数据。目标仍非 Git 仓库时，仅报告文件流程和校验。
 
 ## C. 校验或热升级
 
-1. 调 `rtree_validate(path)`，区分拓扑、隔离规则、钩子、指纹、行数和断链等问题。仅要求校验时到此为止。
-2. 需要升级时先调 `rtree_upgrade(path, dry_run=true, upgrade_root_agents=true)`，展示更新、保留和冲突项。不覆盖业务文档或历史归档；旧分支或受管范围不明时停止核实，不擅自改名或覆盖。
-3. 用户确认预览后将 `dry_run` 改为 `false`，再执行 `rtree_validate(path)`。门禁通过才算完成；失败则报告阻塞，不手改钩子或指纹。
+1. 调 `rtree_validate(path)`，区分拓扑、隔离规则、工作区卫生、钩子、指纹、行数和断链等问题。仅要求校验时到此为止。
+2. 调 `rtree_upgrade(path, dry_run=true, upgrade_root_agents=true)`，检查计划更新的钩子、清单和根入口受管内容，展示保留和冲突项。旧分支或受管范围不明时停止核实。
+3. 用户确认后以 `dry_run=false, upgrade_root_agents=true` 执行升级，由工具安装或刷新双钩子。检查返回结果和目标仓库的配置。
+4. 在目标项目的 `.rtree/.manifest.json` 配置 `publish_policy` 与 `workspace_hygiene`，保留其他清单字段。模板版本为 `2.1.0`，Git 模型仍是 `v2`。新版 `publish_policy.deny_paths` 必填，`allow_paths` 可省略。`workspace_hygiene` 提供 `forbidden_root_entries` 和 `registered_root_entries`。内置硬禁根无法被项目配置覆盖。`docs/zh/**` 只是可配置的路径示例。
+5. 重新调用 `rtree_validate(path)`。门禁通过后调用 `rtree_publish(path, dry_run=true)` 验证完整发布树，按 E 继续；失败则报告阻塞并修正相关路径或策略。
 
 ## D. 已合回分支归档
 
@@ -59,11 +63,11 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 
 ## E. 纯净发布、热修与防误推
 
-1. 对外交付必须调用 `rtree_publish`，禁止直接将 `rtree-workflow` 合并入 `repo-publish` 或对外 `main`。先用 `dry_run=true` 核对已提交的来源、发布树、父提交和拟打 Tag；获准后再执行写入并核对结果。
+1. 对外交付必须调用 `rtree_publish`，禁止直接将 `rtree-workflow` 合并入 `repo-publish` 或对外 `main`。每次先用 `dry_run=true` 核对已提交的来源、完整发布树路径清单、违规、文件数、增删改、父提交和拟打 Tag。审阅允许路径里的正文。取得当次审批后，才以相同来源、策略和版本执行写入并核对结果。输入变动时重新预演和审批。
 2. 默认从 `rtree-workflow` 发布。上游更新先由研发主线吸收并验收；`ff_only` 遇到发布线与上游分叉时停止。确认上游历史纯净且已被研发源吸收后，才用 `upstream_commit` 和 `strategy="allow_clean_merge"` 走纯净合并，不得强推绕过。
 3. 正式发版传入 `version="vX.Y.Z"`，将 `vX.Y.Z` 打在 `repo-publish` 的纯净提交，将 `release-base/vX.Y.Z` 打在实际研发源。热修从对应 `release-base/*` 切出 `hotfix/*`，验收后指定该热修源发布补丁，再合回研发主线并按 D 归档。
 4. **禁止**对外部或客户远端执行 `git push --tags`。经授权后仅显式推送 `repo-publish:main` 与纯净版本 Tag，例如 `git push <remote> repo-publish:main refs/tags/vX.Y.Z`。不向客户推送 `release-base/*` 或 `archive/*`。
-5. 仅对确认属于私有备份的远端，用本地 `git config --add rtree.privateBackupRemote <remote>` 加入白名单；不得覆盖保护目标的拦截规则。启用 `pre-merge-commit` / `pre-push` 双钩子，检查远端、引用和提交范围；本地钩子不替代远端保护。
+5. 仅对确认属于私有备份的远端，用本地 `git config --add rtree.privateBackupRemote <remote>` 加入白名单。白名单不能覆盖保护目标的拦截规则。启用 `pre-merge-commit` / `pre-push` 双钩子，检查远端、引用和提交范围。公开远端启用分支和 Tag 保护，使用 `examples/ci/` 的示例接入固定版本审计器和 PR 之外的可信策略，并将审计设为 required checks。本地钩子可以被绕过。
 
 ### 外部 PR 与远端 main 超前处理 SOP
 
@@ -72,12 +76,12 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 - **路径 1：先在远端合并 PR，再本地无损吸收（推荐，保留 PR 合并记录与作者归属）**
   1. `git fetch <remote>` 拉取最新远端引用（不切 `repo-publish`）。
   2. 在 `rtree-workflow` 执行 `git merge --no-ff <remote>/main` 吸收上游改动，解决冲突、按需同步 `.rtree/`，跑通测试与 `rtree_validate`（硬约束：`upstream_commit` 必须是研发来源提交的祖先）。
-  3. 预览双父纯净合并：调用 `rtree_publish(path, upstream_commit="<remote>/main", strategy="allow_clean_merge", dry_run=true)`，核对 `parents` 同时包含本地旧 `repo-publish` 与 `<remote>/main`，且 `tree` 无工作流元数据。
-  4. 确认后将 `dry_run` 改为 `false`（发版时一并传入 `version="vX.Y.Z"`），生成双父纯净提交推进 `repo-publish`。
+  3. 预览双父纯净合并：调用 `rtree_publish(path, upstream_commit="<remote>/main", strategy="allow_clean_merge", dry_run=true)`，发版时同时传入 `version="vX.Y.Z"`。核对 `parents` 同时包含本地旧 `repo-publish` 与 `<remote>/main`，并按 E.1 审核完整发布树。
+  4. 取得审批后保留预演参数，只将 `dry_run` 改为 `false`，生成双父纯净提交推进 `repo-publish`。
   5. 快进推送：`git push <remote> repo-publish:main`（发版时显式附带 `refs/tags/vX.Y.Z`，禁止 `--tags`）。
 - **路径 2：本地先吸收 PR 分支，再推送覆盖关闭**
-  - 先在 `rtree-workflow` 拉取并合入 PR 分支且验收通过 → 按常规 `rtree_publish(strategy="ff_only")` 生成纯净提交 → `git push <remote> repo-publish:main`。
-- **上游污染拦截**：若协作者在远端 `main` 误提交了 `.rtree/` 或根 `AGENTS.md`，`rtree_publish` 会因纯净历史检查而拒绝合并；须先在远端 `main` 清理或 Revert 后再执行路径 1，严禁 `--force` 强推或绕过钩子。
+  - 先在 `rtree-workflow` 拉取并合入 PR 分支且验收通过，按 `rtree_publish(path, strategy="ff_only", dry_run=true)` 预演并取得审批，再生成纯净提交，最后按授权推送 `repo-publish:main`。
+- **已污染的公开历史**：检测到待接纳的公开历史违反发布策略时暂停发布。若 `main` 或版本 Tag 已误发，记录受影响的引用和提交，由有权限的维护者评估回滚、下架或撤销凭据。删除路径或回滚只清理当前文件树，删除 Tag 只移除引用，历史对象和已传播副本仍可能存在。重新预演并按历史检查结果决定能否继续，严禁擅自改写历史、强推或绕过钩子。
 
 ## 留痕与 stdio 接入
 

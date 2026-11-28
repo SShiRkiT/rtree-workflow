@@ -99,6 +99,50 @@ class EngineV2Tests(unittest.TestCase):
         self.assertEqual(inspected["private_backup_remotes"], ["backup"])
         self.assertTrue(inspected["manifest"]["current"], inspected)
 
+    def test_apply_and_upgrade_manage_local_model_exclude(self) -> None:
+        applied = rtree_apply(self.root)
+        self.assertTrue(applied["ok"], applied)
+        self.assertEqual(applied["local_exclude"], {
+            "ok": True, "rule": "/dsh-orchestrator-model.md",
+            "present": True, "added": True,
+        })
+        marker = "git:info/exclude"
+        self.assertIn(marker, applied["changed"])
+        self.assertNotIn(".gitignore", applied["changed"])
+        self.assertNotIn(marker, applied["manifest"]["templates_sha256"])
+        exclude = self.root / ".git/info/exclude"
+        self.assertEqual(exclude.read_bytes(), b"/dsh-orchestrator-model.md\n")
+        user_rules = b"/user-private\n"
+        exclude.write_bytes(user_rules)
+        self.assertTrue(rtree_validate(self.root)["ok"])
+        preview = rtree_upgrade(self.root, dry_run=True)
+        self.assertTrue(preview["ok"], preview)
+        self.assertIn(marker, preview["proposed"])
+        self.assertEqual(preview["changed"], [])
+        self.assertFalse(preview["local_exclude"]["present"])
+        self.assertFalse(preview["local_exclude"]["added"])
+        self.assertEqual(exclude.read_bytes(), user_rules)
+
+        upgraded = rtree_upgrade(self.root)
+        self.assertTrue(upgraded["ok"], upgraded)
+        self.assertEqual(upgraded["changed"], [marker])
+        self.assertEqual(upgraded["local_exclude"], applied["local_exclude"])
+        self.assertEqual(exclude.read_bytes(),
+                         user_rules + b"/dsh-orchestrator-model.md\n")
+        repeated = rtree_upgrade(self.root, dry_run=True)
+        self.assertTrue(repeated["local_exclude"]["present"])
+        self.assertFalse(repeated["local_exclude"]["added"])
+        self.assertNotIn(marker, repeated["proposed"])
+
+    def test_local_exclude_is_skipped_without_repository(self) -> None:
+        applied = rtree_apply(self.root, init_git=False)
+        self.assertTrue(applied["ok"], applied)
+        self.assertIsNone(applied["local_exclude"])
+        upgraded = rtree_upgrade(self.root)
+        self.assertTrue(upgraded["ok"], upgraded)
+        self.assertIsNone(upgraded["local_exclude"])
+        self.assertFalse((self.root / ".git").exists())
+
     def test_takeover_anchors_to_main_without_moving_head_or_index(self) -> None:
         self._git("init", "-b", "main", "--template=")
         self._write("product.txt", b"business baseline\n")
@@ -109,7 +153,10 @@ class EngineV2Tests(unittest.TestCase):
         self._git("commit", "--allow-empty", "-m", "ongoing work")
         checkout = self._oid("HEAD")
         before = (self.root / ".git/index").read_bytes()
+        self._write(".git/info/exclude", b"/user-specific\n")
         self._init()
+        self.assertEqual((self.root / ".git/info/exclude").read_bytes(),
+                         b"/user-specific\n/dsh-orchestrator-model.md\n")
         self.assertEqual(self._oid("main"), main)
         self.assertEqual(self._oid("HEAD"), checkout)
         self.assertEqual(self._oid("repo-publish"), main)
@@ -134,7 +181,15 @@ class EngineV2Tests(unittest.TestCase):
     def test_publish_filters_metadata_and_keeps_index_and_refs_in_dry_run(self) -> None:
         self._init()
         self._write("product.txt", b"shipping content\n")
+        filename = "dsh-orchestrator-model.md"
+        nested = f"docs/{filename}"
+        self._write(filename, b"local configuration\n")
+        self._write(nested, b"public document\n")
         self._git("add", "--all")
+        self.assertEqual(
+            self._git("ls-files", "--", filename, nested).splitlines(),
+            [nested.encode("ascii")],
+        )
         self._git("commit", "-m", "work and workflow")
         source = self._oid("HEAD")
         self._write("product.txt", b"staged change not yet shipping\n")
@@ -152,8 +207,10 @@ class EngineV2Tests(unittest.TestCase):
         self.assertEqual(published, result["publish_commit"])
         self.assertEqual(self._oid("HEAD"), source)
         self.assertEqual((self.root / ".git/index").read_bytes(), index)
-        self.assertEqual(self._git("ls-tree", "--name-only", "repo-publish"),
-                         b"README.md\nproduct.txt\n")
+        self.assertEqual(
+            self._git("ls-tree", "-r", "--name-only", "repo-publish").splitlines(),
+            [b"README.md", nested.encode("ascii"), b"product.txt"],
+        )
         self.assertEqual(self._git("show", "repo-publish:product.txt"),
                          b"shipping content\n")
         self.assertIn(f"Rtree-Source: {source}".encode("ascii"), self._git(
@@ -165,6 +222,55 @@ class EngineV2Tests(unittest.TestCase):
         self.assertTrue(again["ok"], again)
         self.assertFalse(again["changed"], again)
         self.assertEqual(again["publish_commit"], published)
+
+    def _assert_takeover_with_legacy_model(self, *, removed_at_tip: bool) -> None:
+        self._git("init", "-b", "main", "--template=")
+        filename = "dsh-orchestrator-model.md"
+        model = b"legacy workstation configuration\n"
+        self._write(filename, model)
+        self._write("product.txt", b"business baseline\n")
+        self._git("add", "--all")
+        self._git("commit", "-m", "baseline with a tracked model")
+        original = self._oid("main")
+        if removed_at_tip:
+            self._git("rm", "--", filename)
+            self._git("commit", "-m", "remove the tracked model")
+        baseline = self._oid("main")
+        self._write("product.txt", b"staged change\n")
+        self._git("add", "--", "product.txt")
+        index = self.root / ".git/index"
+        index_before = index.read_bytes()
+
+        applied = rtree_apply(self.root)
+        self.assertTrue(applied["ok"], applied)
+        self.assertTrue(applied["local_exclude"]["present"])
+        self.assertEqual(index.read_bytes(), index_before)
+        for ref in ("HEAD", "main", "rtree-workflow", "repo-publish"):
+            self.assertEqual(self._oid(ref), baseline, ref)
+        self.assertEqual(self._git("show", f"{original}:{filename}"), model)
+        self.assertEqual(
+            self._git("ls-files", "--", filename),
+            b"" if removed_at_tip else (filename + "\n").encode("ascii"),
+        )
+
+        self.assertFalse(publish(self.root, dry_run=True)["ok"])
+        self.assertEqual(index.read_bytes(), index_before)
+        self._git("checkout", "rtree-workflow")
+        self._git("add", "--", MANIFEST_PATH)
+        self._git("commit", "--only", "-m", "commit policy", "--", MANIFEST_PATH)
+        refs = self._git("for-each-ref")
+        index_before = index.read_bytes()
+        preview = publish(self.root, dry_run=True)
+        self.assertTrue(preview["ok"], preview)
+        self.assertEqual(preview["tree"], self._oid("main^{tree}"))
+        self.assertEqual(self._git("for-each-ref"), refs)
+        self.assertEqual(index.read_bytes(), index_before)
+
+    def test_takeover_allows_legacy_model_tracked_at_tip(self) -> None:
+        self._assert_takeover_with_legacy_model(removed_at_tip=False)
+
+    def test_takeover_allows_legacy_model_removed_at_tip(self) -> None:
+        self._assert_takeover_with_legacy_model(removed_at_tip=True)
 
     def test_allow_clean_merge_requires_upstream_in_development_source(self) -> None:
         self._init()
@@ -193,6 +299,8 @@ class EngineV2Tests(unittest.TestCase):
 
     def test_archive_requires_confirmation_and_is_atomic_on_tag_conflict(self) -> None:
         self._init()
+        self._git("add", "--", MANIFEST_PATH)
+        self._git("commit", "-m", "commit publication policy")
         self._git("switch", "-c", "feat/sample")
         self._write("feature.txt", b"new behavior\n")
         self._git("add", "feature.txt")

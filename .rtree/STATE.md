@@ -1,6 +1,6 @@
 # rtree-workflow 当前状态
 
-**当前焦点：** M04 持续同步门禁、校验增强与同步诊断已合回 `rtree-workflow`；M03 的 v2 双常驻分支与 `v2.0.0` 发布基线不变。
+**当前焦点：** 暂无进行中的研发节点。
 
 **状态标记：** `[ ]` 待办，`[>]` 进行中，`[x]` 阶段已定稿或子项已交付（子项交付不等于阶段通过用户验收）。
 
@@ -23,9 +23,16 @@
   - `[x]` **02-validate-and-sync-check**：交付状态/ADR 交叉校验、只读 `rtree_sync_check`、`validate --diff` 与 MCP 描述符长度门禁。｜[任务详档](<.state-files/M04-sync-gates-and-check/02-validate-and-sync-check.md>)
   - `[x]` **03-fix-mcp-publish-dry-run**：恢复 `rtree_publish.dry_run`、非空参数校验与 Engine/MCP 参数契约防回归测试。｜[任务详档](<.state-files/M04-sync-gates-and-check/03-fix-mcp-publish-dry-run.md>)
   - `[x]` **04-skill-upstream-pr-sop**：在 `rtree-init` Skill 补充外部 PR 与远端 `main` 超前处理 SOP。｜[任务详档](<.state-files/M04-sync-gates-and-check/04-skill-upstream-pr-sop.md>)
+  - `[x]` **05-local-model-exclude**：初始化、接管和升级按需设置仓库本地模型文件忽略规则，升级预览只读。｜[任务详档](<.state-files/M04-sync-gates-and-check/05-local-model-exclude.md>)
+- `[x]` **M05：发布路径策略与工作区卫生**｜母库已启用，源码、wheel 和双钩子通过技术验收｜[阶段详档](<.state-files/M05-publish-policy/_stage.md>)
+  - `[x]` **01-policy**：发布路径策略、清单 schema 和工作区卫生定向验收通过。｜[任务详档](<.state-files/M05-publish-policy/01-policy.md>)
+  - `[x]` **02-engine**：已提交策略、清单升级及发布预演定向验收通过。｜[任务详档](<.state-files/M05-publish-policy/02-engine.md>)
+  - `[x]` **03-hooks-ci**：双 Git 钩子与可信 CI 检查器定向验收通过。｜[任务详档](<.state-files/M05-publish-policy/03-hooks-ci.md>)
+  - `[x]` **04-docs**：文档、Skill 与受管入口迁移定向验收通过。｜[任务详档](<.state-files/M05-publish-policy/04-docs.md>)
+  - `[x]` **05-integration**：临时仓库中 CLI 与真实 MCP stdio 协议验收通过。｜[任务详档](<.state-files/M05-publish-policy/05-integration.md>)
 
 ## 基线与下一步
 
 - **回退基线：** M02 基线 `08bdc0c`（`main` 空首提交）；M03 基线 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`；M04 回退至 `release-base/v2.0.0`。
-- **最近完成：** 合回 `rtree_publish.dry_run` 回归修复（`b5c974f`）、补充 `rtree-init` Skill 外部 PR / 远端 `main` 超前处理 SOP，并准备发布 `v2.1.1`。
-- **下一步：** 发布 `v2.1.1` 并推送私仓 `origin` 后，按需同步本机 DSH 全局 `skills/rtree-init/SKILL.md` 与验证 wheel 包安装下的 `apply`/`upgrade`。
+- **最近完成**　母库 M05 已启用并通过全量复验，141 项通过，1 项因平台无法创建目录符号链接跳过。宿主 MCP 已加载新版。
+- **发版记录**　`v2.2.0` 纳入 M04 本地模型排除及 M05 发布策略。版本来源、纯净发布和远端核验以 [M05 验收记录](<.state-files/M05-publish-policy/_stage.md>) 及对应 Git 引用为准。

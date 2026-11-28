@@ -56,6 +56,19 @@ _LEGACY_STATE_CELLS = {
 }
 _STATE_ROUTE = re.compile(r"\]\(<?\.rtree/STATE\.md>?\)")
 _SKILL_PATH = "`.rtree/.misc/.skill/rtree-workflow/SKILL.md`"
+_SCRATCH_LINK = re.compile(r"\[[^\[\]]+\]\(<?\.rtree/\.scratch/>?\)")
+_SCRATCH_LABEL = "内部调研、内部维护说明、内部 Issue 等非公开资产"
+_SCRATCH_RULE = "，正式状态和 ADR 仍走各自规范路径。"
+_LEGACY_SCRATCH_LABELS = {
+    "调研与草稿", "调研笔记与分析草稿", "临时推演", "临时",
+}
+_LEGACY_SCRATCH_NOTES = re.compile(
+    r"（纯文本可跟踪(?:入 `rtree-workflow`)?，临时输出放 `\.scratch/\.tmp/`，"
+    r"由 `\.scratch/\.gitignore` 忽略(?:，提交前自查敏感信息)?）"
+)
+_PUBLICATION_MARKERS = (
+    "rtree_publish(dry_run=true)", "未登记运行态残留均为 error",
+)
 _LEGACY_GIT = {
     "- 仅在独立的 `rtree-workflow` 分支跟踪 `AGENTS.md` 与 `.rtree/` 内的工作流元数据，"
     "禁止混入产品分支或发布到客户远端。",
@@ -135,9 +148,73 @@ def _normalized_block(block: str) -> str:
 
 
 def _scratch_route(line: str) -> bool:
-    return bool(line.lstrip().startswith("|") and re.search(
-        r"\]\(<?\.rtree/\.scratch/", line
-    ))
+    return bool(line.lstrip().startswith("|") and _SCRATCH_LINK.search(line))
+
+
+def _upgrade_scratch_route(line: str) -> str:
+    """Replace known scratch routing text while retaining project cells."""
+    columns = _TABLE_CELL.split(line)
+    if len(columns) < 3:
+        return line
+    label, destination = columns[1:3]
+    link = _SCRATCH_LINK.search(destination)
+    if link is None:
+        return line
+    old_label = label.strip() in _LEGACY_SCRATCH_LABELS
+    old_note = _LEGACY_SCRATCH_NOTES.search(destination)
+    if not old_label and old_note is None:
+        return line
+    if old_label:
+        columns[1] = label.replace(label.strip(), _SCRATCH_LABEL, 1)
+    if old_note:
+        before = _LEGACY_SCRATCH_NOTES.sub("", destination[:link.start()])
+        after = _LEGACY_SCRATCH_NOTES.sub("", destination[link.end():])
+    else:
+        before, after = destination[:link.start()], destination[link.end():]
+    if _SCRATCH_RULE not in destination:
+        if not before.rstrip().endswith("只放"):
+            before += "只放 "
+        after = _SCRATCH_RULE + after
+    columns[2] = before + link[0] + after
+    for index in range(3, len(columns)):
+        cell = columns[index].strip()
+        if cell in {"不提交草稿", "有临时调查才用，不提交草稿"}:
+            columns[index] = columns[index].replace(cell, "按需")
+    return "|".join(columns)
+
+
+def _upgrade_publication_rules(text: str, canonical: str) -> str:
+    """Add the new rules at the existing Git section heading."""
+    sections = [
+        (start, end, block)
+        for kind, start, end, block in _managed_blocks(text) if kind == "git"
+    ]
+    if not sections or not _HEADING.match(sections[0][2].rstrip("\r\n")):
+        return text
+    canonical_blocks = [
+        block.strip() for kind, _, _, block in _managed_blocks(canonical)
+        if kind == "git" and _LIST_ITEM.match(block)
+    ]
+    current_rules = [block for _, _, block in sections if _LIST_ITEM.match(block)]
+    missing = [
+        block for marker in _PUBLICATION_MARKERS
+        if not any(marker in rule for rule in current_rules)
+        for block in canonical_blocks if marker in block
+    ]
+    if not missing:
+        return text
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    _, end, _ = sections[0]
+    if not lines[end - 1].endswith(("\r", "\n")):
+        lines[end - 1] += newline
+    if end < len(lines) and not lines[end].strip():
+        end += 1
+    else:
+        lines.insert(end, newline)
+        end += 1
+    lines.insert(end, newline.join(missing) + 2 * newline)
+    return "".join(lines)
 
 
 def _legacy_context_route(line: str) -> bool:
@@ -166,11 +243,8 @@ def _v2_drift(text: str) -> list[str]:
         ):
             if "legacy_session_sync" not in codes:
                 codes.append("legacy_session_sync")
-    scratch_markers = ("纯文本", ".scratch/.tmp/", ".scratch/.gitignore")
     if any(
-        _scratch_route(line) and not all(
-            marker in line for marker in scratch_markers
-        )
+        _scratch_route(line) and _upgrade_scratch_route(line) != line
         for _, line, commands in _entry_lines(text) if not commands
     ):
         codes.append("legacy_scratch_route")
@@ -237,25 +311,13 @@ def _upgrade_v2(text: str, canonical: str) -> str:
             if updated != line:
                 replacements[index - 1] = (index, updated + newline)
     if "legacy_scratch_route" in changes:
-        route = next(
-            (line for _, line, _ in _entry_lines(canonical)
-             if _scratch_route(line)),
-            "",
-        )
-        if route:
-            for index, line, commands in _entry_lines(text):
-                if not commands and _scratch_route(line):
-                    original = _TABLE_CELL.split(line.strip().strip("|"))
-                    columns = _TABLE_CELL.split(route.strip().strip("|"))
-                    for cell in original[len(columns):]:
-                        if cell.strip() in {
-                            "不提交草稿", "有临时调查才用，不提交草稿"
-                        }:
-                            cell = " 按需 "
-                        columns.append(cell)
-                    replacements[index - 1] = (
-                        index, "|" + "|".join(columns) + "|" + newline
-                    )
+        for index, line, commands in _entry_lines(text):
+            if commands or not _scratch_route(line):
+                continue
+            original = lines[index - 1].rstrip("\r\n")
+            updated = _upgrade_scratch_route(original)
+            if updated != original:
+                replacements[index - 1] = (index, updated + newline)
     result: list[str] = []
     index = 0
     while index < len(lines):
@@ -406,7 +468,7 @@ def agents_drift(text: str) -> list[str]:
 
 def upgrade_agents(text: str, canonical: str) -> str:
     """Migrate known managed blocks while retaining project-owned content."""
-    text = _upgrade_v2(text, canonical)
+    text = _upgrade_publication_rules(_upgrade_v2(text, canonical), canonical)
     changes = agents_drift(text)
     if not changes and text.count(_MISC) < 2:
         return text

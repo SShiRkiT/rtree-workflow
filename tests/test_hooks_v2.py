@@ -1,19 +1,41 @@
 """Exercise v2 hook policy through real Git merges and local pushes."""
 
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+import venv
 from pathlib import Path
 
+from rtree_workflow.models import MANIFEST_PATH
+from rtree_workflow.policy import POLICY_TEMPLATE_VERSION, default_sections
 
-HOOK_TEMPLATES = Path(__file__).resolve().parents[1] / "templates/git/hooks"
+
+PROJECT = Path(__file__).resolve().parents[1]
+HOOK_TEMPLATES = PROJECT / "templates/git/hooks"
 PRIVATE_REMOTE_KEY = "rtree.privateBackupRemote"
 
 
 @unittest.skipUnless(shutil.which("git"), "Git executable not available")
 class HookV2Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        directory = tempfile.TemporaryDirectory(prefix="rtree audit runtime ")
+        cls.addClassCleanup(directory.cleanup)
+        runtime = Path(directory.name)
+        venv.EnvBuilder(with_pip=False).create(runtime)
+        cls.python_bin = runtime / ("Scripts" if os.name == "nt" else "bin")
+        executable = cls.python_bin / ("python.exe" if os.name == "nt" else "python")
+        site_packages = subprocess.check_output(
+            [str(executable), "-I", "-c", "import site; print(site.getsitepackages()[-1])"],
+            encoding="utf-8",
+        ).strip()
+        (Path(site_packages) / "rtree-auditor.pth").write_text(
+            str(PROJECT / "src") + "\n", encoding="utf-8",
+        )
+
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory(prefix="rtree 钩子 ")
         self.addCleanup(directory.cleanup)
@@ -30,6 +52,7 @@ class HookV2Tests(unittest.TestCase):
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
             LC_ALL="C",
+            PATH=os.pathsep.join((str(self.python_bin), self.env["PATH"])),
         )
         self.git("init", "-b", "main", "--template=")
         self.git("config", "user.name", "Hook Test")
@@ -38,6 +61,18 @@ class HookV2Tests(unittest.TestCase):
         self.commit_file("project.txt")
         self.base = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("branch", "repo-publish")
+        self.git("switch", "-c", "rtree-workflow")
+        self.commit_policy()
+        self.git("switch", "main")
+
+    def commit_policy(self, **policy: list[str]) -> None:
+        manifest = {"template_version": POLICY_TEMPLATE_VERSION, **default_sections()}
+        manifest["publish_policy"].update(policy)
+        path = self.repo / MANIFEST_PATH
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.git("add", "--", MANIFEST_PATH)
+        self.git("commit", "-m", "Set publication policy")
 
     @staticmethod
     def install_hooks(repo: Path) -> None:
@@ -78,7 +113,10 @@ class HookV2Tests(unittest.TestCase):
         self.git("commit", "-m", f"Add {name}")
 
     def make_branch(self, name: str, path: str) -> None:
-        self.git("switch", "-c", name, self.base)
+        if name == "rtree-workflow":
+            self.git("switch", name)
+        else:
+            self.git("switch", "-c", name, self.base)
         self.commit_file(path)
 
     def add_remote(self, name: str) -> Path:
@@ -173,7 +211,8 @@ class HookV2Tests(unittest.TestCase):
         self.git("show", "HEAD:docs/.rtree/product.md")
 
     def test_merge_rejects_clean_workflow_source_by_ref_and_oid(self) -> None:
-        self.make_branch("rtree-workflow", "feature.txt")
+        self.git("switch", "-C", "rtree-workflow", self.base)
+        self.commit_file("feature.txt")
         workflow = self.git("rev-parse", "rtree-workflow").stdout.strip()
         for branch, source in (("main", "rtree-workflow"),
                                ("repo-publish", workflow)):
@@ -314,6 +353,80 @@ class HookV2Tests(unittest.TestCase):
         self.git("push", "origin", "main:topic", repo=shallow,
                  reject_with="浅克隆无法审查完整历史")
         self.assertEqual(self.remote_refs(public), before)
+
+    def test_merge_development_rejects_deny_and_allow_miss(self) -> None:
+        self.git("switch", "rtree-workflow")
+        self.commit_policy(allow_paths=["project.txt", "src/**", "docs/**"])
+        for name, path, reason in (
+            ("denied", "docs/zh/internal.md", "发布禁止规则"),
+            ("unlisted", "other.txt", "allow_paths"),
+        ):
+            with self.subTest(path=path):
+                self.make_branch(name, path)
+                self.git("switch", "rtree-workflow")
+                before = self.git("rev-parse", "HEAD").stdout
+                self.git("merge", "--no-ff", "--no-edit", name, reject_with=reason)
+                self.assertEqual(self.git("rev-parse", "HEAD").stdout, before)
+                self.git("merge", "--abort")
+        self.make_branch("allowed", "src/a.py")
+        self.commit_file(".rtree/private.md")
+        self.git("switch", "rtree-workflow")
+        self.git("merge", "--no-ff", "--no-edit", "allowed")
+
+    def test_merge_ignores_uncommitted_and_candidate_weakening(self) -> None:
+        self.git("switch", "rtree-workflow")
+        self.commit_policy(deny_paths=["docs/zh/**", "private/**"])
+        self.git("switch", "-c", "feat/candidate")
+        self.commit_policy()
+        self.commit_file("private/internal.md")
+        self.git("switch", "rtree-workflow")
+        self.git("merge", "--no-ff", "--no-edit", "feat/candidate",
+                 reject_with="private/internal.md")
+        self.git("merge", "--abort")
+        path = self.repo / MANIFEST_PATH
+        manifest = json.loads(path.read_bytes())
+        manifest["publish_policy"]["deny_paths"] = ["docs/zh/**"]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.commit_file("private/staged-check.md")
+        self.git("hook", "run", "pre-merge-commit", reject_with="private/staged-check.md")
+
+    def test_public_checkout_requires_committed_trusted_policy(self) -> None:
+        public = self.add_remote("public")
+        self.assertFalse((self.repo / MANIFEST_PATH).exists())
+        self.git("push", "public", "main")
+        self.commit_file("docs/zh/internal.md")
+        self.assert_push_rejected(public, "public", "main", reason="发布禁止规则")
+        self.git("branch", "-D", "rtree-workflow")
+        self.assert_push_rejected(public, "public", "main", reason="缺少受信研发引用")
+
+    def test_push_denied_removed_history_for_new_refs_and_tags(self) -> None:
+        public = self.add_remote("public")
+        self.git("push", "public", "main")
+        self.make_branch("dirty", "docs/zh/曾存在.md")
+        ancestor = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("rm", "docs/zh/曾存在.md")
+        self.git("commit", "-m", "Remove forbidden path")
+        self.git("tag", "lightweight")
+        self.git("tag", "-am", "annotated", "annotated")
+        for refs in (
+            ("dirty:main",), ("dirty:topic",), ("refs/tags/lightweight",),
+            ("main:clean", "refs/tags/annotated"),
+        ):
+            with self.subTest(refs=refs):
+                stderr = self.assert_push_rejected(
+                    public, "public", *refs, reason="发布禁止规则",
+                )
+                self.assertIn(ancestor, stderr)
+
+    def test_push_uses_installed_checker_and_disables_replacements(self) -> None:
+        public = self.add_remote("public")
+        self.make_branch("dirty", "docs/zh/internal.md")
+        self.git("replace", "HEAD", self.base)
+        decoy = self.repo / "rtree_workflow"
+        decoy.mkdir()
+        (decoy / "__init__.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+        self.env["PYTHONPATH"] = str(self.repo)
+        self.assert_push_rejected(public, "public", "HEAD:main", reason="发布禁止规则")
 
     def test_push_rejects_graft_history(self) -> None:
         public = self.add_remote("public")
