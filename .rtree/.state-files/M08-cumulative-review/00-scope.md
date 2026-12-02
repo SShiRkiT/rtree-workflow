@@ -23,4 +23,7 @@
 
 - `69b3d70a9c0338b68c2d82176cf65b0276b2a6f1` 合回取消状态与模板字段解析修复，定向回归 80 项通过（43.35 秒）。[同步解析详档](<04-sync-parser.md>)
 - `25c210293dab73c256bdcb0fd0a39664eba33e93` 合回 README 与 Skill 的 CLI 归档示例和对应说明定点修订。[文档详档](<04-docs.md>)
-- `eeb8bcad607020acc8af1a249b914890916b1ce7` 合回 CI 事件原始 Tag 绑定修复，完成实际 YAML Bash 红绿验证、39 项定向回归和 8 项 CI 子集回归。[CI 详档](<03-gates-policy.md>)
+- `eeb8bcad607020acc8af1a249b914890916b1ce7` 合回 CI 事件原始 Tag 绑定修复，完成本地真实 Git 与实际 YAML Bash 红绿验证，定向回归 39 项（含 5 项实际脚本场景）、CI 子集 8 项通过。GitHub 托管实测尚未执行，官方资料未确认附注 Tag 事件的 `after` 始终为原始 Tag 对象 OID。若 `after` 只给出 peeled commit `C`，脚本会在启动审计器前明确拒绝。[CI 详档](<03-gates-policy.md>)
+- `020880b12ffce7ed42f89815eb91766a99b546e0` 合回发布与归档修复。新增 12 个发布、22 个归档真实 Git 场景，五文件定向验收 114 项通过（357.26 秒）。归档补查 partial/promisor 环境先检查完整性再遍历 marker，原路径红测 2 项失败，修复后 11 项通过（新增 2 项、既有 9 项）。[发布详档](<01-history-and-publish.md>)、[归档详档](<02-archive-core.md>)
+- `ce633f287b9b8edc50332304752c6e576a1ed86f` 合回受管 scratch 资产修复。2 个真实 Git clone 场景覆盖旧规则缺失资产与新规则保留标准资产，另有 4 项模板资源检查通过。缺少受管资产与 M07 断链两项诊断已消除，标准模板和清单均未改。[资产详档](<04-assets.md>)
+- 以 `ce633f287b9b8edc50332304752c6e576a1ed86f` 冻结最终验收代码。`05-validation` 正在隔离工作树对该版本执行唯一一轮最终完整 pytest，并在仓外构建 wheel、安装至独立虚拟环境、验证真实 CLI 与 MCP 十个工具。`06-final` 待其完成后汇总。

@@ -1,6 +1,6 @@
 # rtree-workflow 当前状态
 
-**当前焦点：** M08 累计复核进行中。同步解析、文档示例和 CI Tag 绑定修复已合回，等待 Git 行为与受管资产修复。[M08 阶段任务树](<.state-files/M08-cumulative-review/_stage.md>)。
+**当前焦点：** M08 修复已合回，代码冻结于 `ce633f287b9b8edc50332304752c6e576a1ed86f`。隔离工作树正在执行最终完整回归与仓外安装验收。[M08 阶段任务树](<.state-files/M08-cumulative-review/_stage.md>)。
 
 **状态标记：** `[ ]` 待办，`[>]` 进行中，`[x]` 阶段已定稿或子项已交付（子项交付不等于阶段通过用户验收），`[-]` 已取消（可记录替代方案，不表示验收完成）。
 
@@ -32,7 +32,7 @@
   - `[x]` **05-integration**：临时仓库中 CLI 与真实 MCP stdio 协议验收通过。｜[任务详档](<.state-files/M05-publish-policy/05-integration.md>)
 - `[x]` **M06：公开历史基线与存量项目修复发布**｜定向与全量验收通过｜[阶段详档](<.state-files/M06-history-baseline/_stage.md>)
 - `[x]` **M07：未合并废弃分支归档**｜四叶已合回，工程终验通过｜[阶段详档](<.state-files/M07-abandoned-branch/_stage.md>)
-- `[>]` **M08：M06 与 M07 累计复核**｜覆盖累计差异，工程复核与终验进行中｜[阶段详档](<.state-files/M08-cumulative-review/_stage.md>)
+- `[>]` **M08：M06 与 M07 累计复核**｜代码冻结，最终工程验收进行中｜[阶段详档](<.state-files/M08-cumulative-review/_stage.md>)
 
 ## 基线与下一步
 
