@@ -1,6 +1,6 @@
 # rtree-workflow 当前状态
 
-**当前焦点：** M08 完整回归与仓外安装已通过。最终门禁因模板换行导致指纹不一致，待修复后复验。[M08 阶段任务树](<.state-files/M08-cumulative-review/_stage.md>)。
+**当前焦点：** M08 累计复核已完成。见 [验收记录](<.state-files/M08-cumulative-review/06-final.md>)。
 
 **状态标记：** `[ ]` 待办，`[>]` 进行中，`[x]` 阶段已定稿或子项已交付（子项交付不等于阶段通过用户验收），`[-]` 已取消（可记录替代方案，不表示验收完成）。
 
@@ -32,10 +32,10 @@
   - `[x]` **05-integration**：临时仓库中 CLI 与真实 MCP stdio 协议验收通过。｜[任务详档](<.state-files/M05-publish-policy/05-integration.md>)
 - `[x]` **M06：公开历史基线与存量项目修复发布**｜定向与全量验收通过｜[阶段详档](<.state-files/M06-history-baseline/_stage.md>)
 - `[x]` **M07：未合并废弃分支归档**｜四叶已合回，工程终验通过｜[阶段详档](<.state-files/M07-abandoned-branch/_stage.md>)
-- `[>]` **M08：M06 与 M07 累计复核**｜完整回归与安装通过，模板换行修复及最终门禁复验进行中｜[阶段详档](<.state-files/M08-cumulative-review/_stage.md>)
+- `[x]` **M08：M06 与 M07 累计复核**｜完整回归、安装验证与主线门禁通过｜[阶段详档](<.state-files/M08-cumulative-review/_stage.md>)
 
 ## 基线与下一步
 
 - **回退基线：** M02 基线 `08bdc0c`（`main` 空首提交）；M03 基线 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`；M04 回退至 `release-base/v2.0.0`。
-- **最近完成**　M07 工程终验通过。唯一一轮完整回归为 286 项通过、1 项模板失败、1 项因平台无法创建目录符号链接跳过。模板修复后 9 项定向测试通过，两轮合计有 287 个不同用例获得通过证据。[终验记录](<.state-files/M07-abandoned-branch/05-verification.md>)
+- **最近完成**　M08 完整回归 378 项通过，1 项平台跳过。换行修复另有 15 项定向通过，主线源码与安装包校验通过。[终验记录](<.state-files/M08-cumulative-review/06-final.md>)
 - **发版记录**　`v2.2.0` 纳入 M04 本地模型排除及 M05 发布策略。版本来源、纯净发布和远端核验以 [M05 验收记录](<.state-files/M05-publish-policy/_stage.md>) 及对应 Git 引用为准。
