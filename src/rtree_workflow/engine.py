@@ -766,21 +766,22 @@ def _state_semantics(value: str) -> str | None:
     text = value.strip().lower()
     if not text or text.startswith("[填写："):
         return None
-    if "[-]" in text:
+    marker = re.match(r"^`?\[([ >x-])\]`?", text)
+    if marker:
+        return {
+            " ": "pending", ">": "active", "x": "completed", "-": "cancelled",
+        }[marker.group(1)]
+    if re.match(r"^(?:已取消|取消|cancelled\b|canceled\b)", text):
         return "cancelled"
     if any(token in text for token in (
-        "[x]", "已完成", "完成", "accepted", "implemented",
+        "已完成", "完成", "accepted", "implemented",
     )):
         return "completed"
     if any(token in text for token in (
-        "[>]", "进行中", "实施中", "in progress",
+        "进行中", "实施中", "in progress",
     )):
         return "active"
-    if any(token in text for token in (
-        "已取消", "取消", "cancelled", "canceled",
-    )):
-        return "cancelled"
-    if any(token in text for token in ("[ ]", "待办", "未开始", "proposed", "pending")):
+    if any(token in text for token in ("待办", "未开始", "proposed", "pending")):
         return "pending"
     return None
 
@@ -791,7 +792,9 @@ def _read_detail_state(path: Path) -> tuple[str | None, int | None]:
     except (OSError, UnicodeError):
         return None, None
     patterns = (
-        re.compile(r"^\s*\*\*(?:状态|当前状态)：\*\*\s*(.+?)\\?\s*$"),
+        re.compile(
+            r"^\s*(?:[-*+]\s+)?\*\*(?:状态|当前状态)：\*\*\s*(.+?)\\?\s*$"
+        ),
         re.compile(r"^\s*\|\s*当前状态\s*\|\s*([^|]+)\|"),
     )
     for number, line in enumerate(lines, 1):
@@ -817,7 +820,8 @@ def _cancelled_detail_warnings(
     fields: dict[str, str] = {}
     for line in text.splitlines():
         match = re.match(
-            r"^\s*\*\*(取消原因|归档引用|替代依据)：\*\*\s*(.*?)\\?\s*$",
+            r"^\s*(?:[-*+]\s+)?\*\*(取消原因|归档引用|替代依据)：\*\*"
+            r"\s*(.*?)\\?\s*$",
             line,
         )
         if match:
