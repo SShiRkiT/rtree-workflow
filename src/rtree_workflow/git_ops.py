@@ -633,9 +633,63 @@ def _git_with_index(
     return _checked(result)
 
 
+def _reject_abandoned_publish_input(root: Path, revision: str, label: str) -> None:
+    """Reject archive provenance before peeling a publication input to a commit."""
+    # Also inspect the original tag when callers explicitly request ^{commit}.
+    anchor = re.split(r"[\^~:]", revision, maxsplit=1)[0]
+    prefixes = (
+        f"refs/tags/{ARCHIVE_TAG_PREFIX}abandoned/",
+        f"{ARCHIVE_TAG_PREFIX}abandoned/",
+        "refs/archive/abandoned/",
+    )
+    if anchor.startswith(prefixes):
+        raise WorkflowError(f"{label}为废弃归档引用，禁止用于发布：{revision}")
+    symbolic = git_result(
+        root, "rev-parse", "--quiet", "--verify", "--symbolic-full-name",
+        "--end-of-options", anchor,
+    )
+    if symbolic.returncode not in (0, 1):
+        _checked(symbolic)
+    if symbolic.stdout.decode("utf-8").strip().startswith(prefixes):
+        raise WorkflowError(f"{label}为废弃归档引用，禁止用于发布：{revision}")
+    original = git_result(
+        root, "rev-parse", "--quiet", "--verify", "--end-of-options",
+        f"{anchor}^{{object}}",
+    )
+    if original.returncode == 1:
+        return
+    oid = _checked(original).decode("ascii").strip()
+    seen: set[str] = set()
+    while _text(root, "cat-file", "-t", oid) == "tag":
+        if oid in seen:
+            raise WorkflowError("附注 Tag 链存在循环，无法审查发布来源。")
+        seen.add(oid)
+        headers, separator, message = git(root, "cat-file", "tag", oid).partition(
+            b"\n\n"
+        )
+        if not separator:
+            raise WorkflowError("附注 Tag 对象不完整，无法审查发布来源。")
+        try:
+            marker, _ = json.JSONDecoder().raw_decode(
+                message.decode("utf-8", errors="replace").lstrip()
+            )
+        except (ValueError, RecursionError):
+            marker = None
+        if (
+            isinstance(marker, dict)
+            and marker.get("kind") == "rtree.branch-archive"
+        ):
+            raise WorkflowError(f"{label}含废弃归档附注对象，禁止用于发布。")
+        target = headers.split(b"\n", 1)[0].removeprefix(b"object ")
+        if re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", target) is None:
+            raise WorkflowError("附注 Tag 目标无效，无法审查发布来源。")
+        oid = target.decode("ascii")
+
+
 def _source_commit(root: Path, source: str | None, workflow: str) -> str:
     if source is None:
         return workflow
+    _reject_abandoned_publish_input(root, source, "发布来源")
     resolved = _resolve_commit(root, source)
     if resolved is None:
         raise WorkflowError(f"无法解析发布来源：{source}")
@@ -869,6 +923,7 @@ def publish_clean_tree(
         result["previous_publish"] = previous
         tags = _version_tags(root, version) if version else []
         if upstream_commit is not None:
+            _reject_abandoned_publish_input(root, upstream_commit, "上游提交")
             upstream_oid = _resolve_commit(root, upstream_commit)
             if upstream_oid is None:
                 raise WorkflowError(f"无法解析上游提交：{upstream_commit}")
