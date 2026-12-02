@@ -10,6 +10,7 @@
 | [ADR-0004](<.decisions-files/0004-m02-mcp-hybrid-architecture.md>)：M02 混合初始化架构 | 已接受（分支拓扑由 ADR-0005 修订） | Python 确定性核心、本地 stdio MCP 与薄 Skill；既有项目先确认提案再接管，按模板指纹安全升级。 | 纯 Skill、纯外部 CLI、单黑盒 MCP、DSH 专属插件优先。 |
 | [ADR-0005](<.decisions-files/0005-v2-branch-and-publish-model.md>)：v2 Git 分支与纯净发布架构 | 已采纳 / 已落地（Accepted & Implemented）；取代 ADR-0001 | `rtree-workflow` 全量研发，`repo-publish` 过滤发布；以归档 Tag 和版本基线 Tag 保留研发时间线。 | v1 纯净 `main` 加独立快照；全量 `main`、发布线和快照线三常驻。 |
 | [ADR-0006](<.decisions-files/0006-continuous-sync-gates-and-diff-check.md>)：持续同步门禁、校验增强与差异诊断 | 已采纳 / 已落地（Accepted & Implemented） | 同步门禁内聚入口模板；增强 `rtree_validate` 状态/ADR 双向核对；新增只读 `rtree_sync_check`；MCP `initialize.instructions` 与全部工具描述符严格 `<150 tokens`。 | 仅依赖 Persona 弱提示；缺少主代理受限工具下的只读诊断；放宽描述符长度。 |
-| [ADR-0007](<.decisions-files/0007-publication-policy-and-hygiene.md>)：非公开资产、工作区卫生与纯净发布策略 | 已接受，待 M05 集成验收 | 非公开资产收口 `.rtree/.scratch/`，采用项目路径策略、完整树发布预演和可信远端审计。 | 仅过滤工作流元数据，或依赖本地钩子和路径命中判断正文是否公开。 |
+| [ADR-0007](<.decisions-files/0007-publication-policy-and-hygiene.md>)：非公开资产、工作区卫生与纯净发布策略 | 已接受，M05 已落地并通过验收 | 非公开资产收口 `.rtree/.scratch/`，采用项目路径策略、完整树发布预演和可信远端审计。 | 仅过滤工作流元数据，或依赖本地钩子和路径命中判断正文是否公开。 |
+| [ADR-0008](<.decisions-files/0008-public-history-baseline.md>)：公开历史基线 | 已接受，M06 实现与验收进行中 | 固定旧公开尖端 OID，保留已有历史，按路径策略审计新发布和基线后的公开历史。 | 每次升级移动历史边界，或放宽工作流元数据禁令。 |
 
 方向变更时新增 ADR；若替代已有方向，在此标注替代关系，并保留原决策以供追溯。基线只引用已核验的 Git 提交。

@@ -79,4 +79,11 @@
 
 若 `main` 或版本 Tag 已误发，暂停推进公开引用，记录受影响的提交，由有权限的维护者决定回滚、下架或撤销凭据。删除路径或回滚只清理当前树，删除 Tag 只移除引用，历史对象和已传播副本仍可能存在。涉及历史的处置须单独批准，禁止擅自改写历史或强推。
 
+### 旧公开历史阻塞修复发布
+
+1. 更新 rtree-workflow 和正在运行的 MCP 服务。若项目已使用模板 `2.1.0`，但旧 `repo-publish` 历史含后来被项目策略禁止的路径，也需要再次调用 `rtree_upgrade(path, dry_run=true, upgrade_root_agents=true)`。
+2. 若预览提出 `publish_policy.history_baseline`，把返回的完整提交 OID 与已核实的旧公开尖端比对。确认后以相同参数改用 `dry_run=false`，核对受管钩子与清单，把已批准的清单提交到 `rtree-workflow`。基线固定，后续升级不得随着公开分支移动。
+3. 在研发来源中清理违例路径并提交。若校验只提示旧公开尖端待修，执行新的 `rtree_publish(path, version="vX.Y.Z", dry_run=true)`，审核树和历史门禁。批准后生成新的修复发布，再复验 `rtree_validate(path)` 和 `rtree_sync_check(path)`。公开候选树、新增公开历史及基线后已删除的违规仍受项目路径策略约束。工作流元数据禁令始终覆盖完整公开历史。
+4. 推送前更新受信 CI 的审计器版本和 PR 之外的策略 JSON，将同一固定 OID 写入 `publish_policy.history_baseline` 并核对 required checks。经批准后显式推送修复后的 `repo-publish:main` 和新版本 Tag。保留原有历史与已有 Tag。
+
 本仓库是规范母库，自身遵循 v2 双常驻分支。`rtree-workflow` 保存全量研发与工作流元数据并作为私有备份，`repo-publish` 通过纯净分支对外交付并映射远端 `main`。

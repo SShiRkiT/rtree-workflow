@@ -54,7 +54,14 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 2. 调 `rtree_upgrade(path, dry_run=true, upgrade_root_agents=true)`，检查计划更新的钩子、清单和根入口受管内容，展示保留和冲突项。旧分支或受管范围不明时停止核实。
 3. 用户确认后以 `dry_run=false, upgrade_root_agents=true` 执行升级，由工具安装或刷新双钩子。检查返回结果和目标仓库的配置。
 4. 在目标项目的 `.rtree/.manifest.json` 配置 `publish_policy` 与 `workspace_hygiene`，保留其他清单字段。模板版本为 `2.1.0`，Git 模型仍是 `v2`。新版 `publish_policy.deny_paths` 必填，`allow_paths` 可省略。`workspace_hygiene` 提供 `forbidden_root_entries` 和 `registered_root_entries`。内置硬禁根无法被项目配置覆盖。`docs/zh/**` 只是可配置的路径示例。
-5. 重新调用 `rtree_validate(path)`。门禁通过后调用 `rtree_publish(path, dry_run=true)` 验证完整发布树，按 E 继续；失败则报告阻塞并修正相关路径或策略。
+5. 重新调用 `rtree_validate(path)`。门禁通过后调用 `rtree_publish(path, dry_run=true)` 验证完整发布树，按 E 继续。遇到旧公开历史阻塞时按下节处理，其余失败按诊断修复。
+
+### 已接管项目的公开历史基线
+
+1. 更新工具并重启使用该版本的 MCP 服务。对含旧路径违规、尚无基线的 `repo-publish`，即使已升级到模板 `2.1.0`，也应再次调用 `rtree_upgrade(path, dry_run=true, upgrade_root_agents=true)`。
+2. 将拟写入 `publish_policy.history_baseline` 的完整 OID 与已核实的旧公开尖端比对。取得确认后以 `dry_run=false` 应用升级，核对双钩子和清单，并将已批准的清单提交到 `rtree-workflow`。后续升级保留该固定 OID。
+3. 运行 `rtree_validate(path)` 与 `rtree_sync_check(path)`。仅提示旧尖端待修时，从已清理并提交的研发来源按 E 重新预演。核对新候选树、历史门禁、父提交与拟打 Tag，获批后生成新的修复发布，再运行校验与同步诊断。基线后的路径违规即使已经删除，仍会触发历史门禁。工作流元数据禁令覆盖完整公开历史。
+4. 推送前更新固定版本的受信 CI 审计器和 PR 之外的策略 JSON，使用同一 `publish_policy.history_baseline`，核对 required checks。按 E 显式推送修复后的公开分支和新版本 Tag，保留旧历史和既有 Tag。
 
 ## D. 已合回分支归档
 

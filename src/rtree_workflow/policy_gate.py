@@ -12,10 +12,12 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+from .history_policy import checked_history_baseline
 from .models import (
     ARCHIVE_TAG_PREFIX,
     MANIFEST_PATH,
     PRIVATE_BACKUP_REMOTE_CONFIG,
+    PUBLISH_REF,
     RELEASE_BASE_TAG_PREFIX,
     WORKFLOW_BRANCH,
     WORKFLOW_REF,
@@ -78,6 +80,19 @@ class GitAudit:
             f"{ref}^{{commit}}", missing_ok=True,
         )
         return _text(result).strip() if result is not None else None
+
+    def object_type(self, oid: str) -> str | None:
+        if self.read(
+            "rev-parse", "--quiet", "--verify", "--end-of-options",
+            f"{oid}^{{object}}", missing_ok=True,
+        ) is None:
+            return None
+        return _text(self.read("cat-file", "-t", oid)).strip()
+
+    def is_ancestor(self, base: str, tip: str) -> bool:
+        return self.read(
+            "merge-base", "--is-ancestor", base, tip, missing_ok=True,
+        ) is not None
 
     def require_complete_history(self) -> None:
         if self.read("rev-parse", "--is-shallow-repository") != b"false\n":
@@ -157,6 +172,7 @@ def _metadata(path: str) -> bool:
 def _audit(
     manifest: dict, paths: Iterable[str], context: str, *,
     development: bool = False, redact: bool = False,
+    historical_exemption: bool = False,
 ) -> None:
     candidates = list(paths)
     if development:
@@ -166,7 +182,9 @@ def _audit(
             if _metadata(path):
                 raise WorkflowError(f"{context}含根 AGENTS.md 或 .rtree/：{path!r}。")
     try:
-        violations = audit_paths(manifest, candidates)
+        violations = audit_paths(
+            manifest, candidates, historical_exemption=historical_exemption,
+        )
     except (WorkflowError, RecursionError):
         raise WorkflowError(f"{context}包含无法按受信策略审计的公开路径。") from None
     if violations:
@@ -181,38 +199,123 @@ def _is_workflow_ref(source: str) -> bool:
     )
 
 
-def _protect_merge_sources(git: GitAudit, branch: str) -> None:
-    tip = git.resolve_commit(WORKFLOW_REF)
-    action = os.environ.get("GIT_REFLOG_ACTION", "")
+def _merge_sources(git: GitAudit, branch: str, development: bool) -> set[str]:
+    workflow = git.resolve_commit(WORKFLOW_REF)
+    action = git.env.get("GIT_REFLOG_ACTION", "")
     merge_head = git.git_path("MERGE_HEAD")
     recorded = merge_head.read_bytes().splitlines() if merge_head.is_file() else []
-    if tip is not None and tip.encode("ascii") in recorded:
-        raise WorkflowError(f"禁止将 rtree-workflow 分支合并到 {branch}。")
+    sources: set[str] = set()
+    for oid in recorded:
+        if not _OID.fullmatch(oid):
+            raise WorkflowError("无法识别 MERGE_HEAD 中的合并来源。")
+        source = git.resolve_commit(oid.decode("ascii"))
+        if source is None:
+            raise WorkflowError("无法读取 MERGE_HEAD 中的合并来源。")
+        sources.add(source)
+
+    # Automatic Git merges can call the hook before writing MERGE_HEAD.
     if action.startswith("merge "):
-        for source in action.removeprefix("merge ").split():
-            full_ref = _text(git.read(
-                "rev-parse", "--quiet", "--symbolic-full-name", "--verify",
-                "--end-of-options", source, missing_ok=True,
-            )).strip()
-            if _is_workflow_ref(source) or _is_workflow_ref(full_ref) or (
-                tip is not None and git.resolve_commit(source) == tip
-            ):
-                raise WorkflowError(f"禁止将 rtree-workflow 分支合并到 {branch}。")
+        merge_args = action.removeprefix("merge ").split()
+    elif action == "pull" or action.startswith("pull "):
+        merge_args = ["FETCH_HEAD"]
+    else:
+        merge_args = []
+    for source in merge_args:
+        full_ref = _text(git.read(
+            "rev-parse", "--quiet", "--symbolic-full-name", "--verify",
+            "--end-of-options", source, missing_ok=True,
+        )).strip()
+        if not development and (
+            _is_workflow_ref(source) or _is_workflow_ref(full_ref)
+        ):
+            raise WorkflowError(f"禁止将 rtree-workflow 分支合并到 {branch}。")
+        if not recorded:
+            if source == "FETCH_HEAD":
+                sources.update(_fetch_sources(git))
+            else:
+                tip = git.resolve_commit(source)
+                if tip is None:
+                    raise WorkflowError("无法确认自动合并的提交来源。")
+                sources.add(tip)
+    if action and not sources:
+        raise WorkflowError("无法确认自动合并的提交来源。")
+    if not development and workflow in sources:
+        raise WorkflowError(f"禁止将 rtree-workflow 分支合并到 {branch}。")
+    return sources
+
+
+def _fetch_sources(git: GitAudit) -> Iterable[str]:
+    fetch_head = git.git_path("FETCH_HEAD")
+    for line in fetch_head.read_bytes().splitlines():
+        fields = line.split(b"\t", 2)
+        if len(fields) != 3 or fields[1]:
+            continue
+        oid = fields[0]
+        if not _OID.fullmatch(oid):
+            raise WorkflowError("无法识别 FETCH_HEAD 中的合并来源。")
+        tip = git.resolve_commit(oid.decode("ascii"))
+        if tip is None:
+            raise WorkflowError("无法读取 FETCH_HEAD 中的合并来源。")
+        yield tip
 
 
 def _merge(git: GitAudit) -> None:
     ref = git.read("symbolic-ref", "--quiet", "HEAD", missing_ok=True)
     branch = _text(ref).rstrip("\r\n").removeprefix("refs/heads/")
-    development = branch == WORKFLOW_BRANCH or branch.startswith(_DEVELOPMENT_PREFIXES)
+    development = branch == WORKFLOW_BRANCH or branch.startswith(
+        _DEVELOPMENT_PREFIXES
+    )
+    sources = set()
     if not development:
-        _protect_merge_sources(git, branch or "detached HEAD")
+        sources = _merge_sources(git, branch or "detached HEAD", development)
         if git.read(
             "diff", "--cached", "--name-only", "--no-ext-diff", "--no-renames",
             "--", "AGENTS.md", ".rtree",
         ):
             raise WorkflowError("暂存区含有根 AGENTS.md 或 .rtree/ 的改动。")
     paths = _nul_items(git.read("ls-files", "--cached", "--full-name", "-z"))
-    _audit(git.workflow_policy(), paths, "暂存区", development=development)
+    manifest = git.workflow_policy()
+    _audit(manifest, paths, "暂存区", development=development)
+    has_baseline = "history_baseline" in manifest["publish_policy"]
+    if development:
+        if not has_baseline:
+            return
+        sources = _merge_sources(git, branch, development)
+    if not sources and not has_baseline:
+        return
+
+    git.require_complete_history()
+    head = git.resolve_commit("HEAD")
+    baseline = None
+    checked: set[tuple[str, bool]] = set()
+    if has_baseline:
+        public = git.resolve_commit(PUBLISH_REF)
+        if public is None:
+            if development:
+                raise WorkflowError("缺少公开发布引用，无法核验发布历史基线。")
+            public = head
+        for tip in dict.fromkeys((public,) if development else (public, head)):
+            if tip is None:
+                raise WorkflowError("缺少公开提交，无法核验发布历史基线。")
+            baseline = _checked_baseline(git, manifest, tip)
+            # Only the old publication tip can use the repair exemption.
+            _audit_history(
+                git, manifest, tip, baseline,
+                include_tip=not (tip == public == baseline), checked=checked,
+            )
+    elif head is not None:
+        # Existing public history keeps the legacy delta for project rules.
+        baseline = head
+        _audit_history(
+            git, manifest, head, baseline, include_tip=False, checked=checked,
+        )
+    for source in sorted(sources):
+        _audit_history(
+            git, manifest, source, baseline,
+            exclude=head if development else None,
+            include_tip=False, development=development,
+            checked=None if development else checked,
+        )
 
 
 def _is_zero(oid: bytes) -> bool:
@@ -225,18 +328,75 @@ def _backup_ref(ref: str) -> bool:
     ))
 
 
-def _history(git: GitAudit, tip: str, base: str | None) -> Iterable[str]:
-    # Check the ref tip even if it points at an already reachable commit.
-    yield tip
-    args = (tip, f"^{base}") if base else (tip,)
-    for commit in _text(git.read("rev-list", *args)).splitlines():
-        if commit != tip:
-            yield commit
+def _checked_baseline(
+    git: GitAudit, manifest: dict, tip: str, *, redact: bool = False,
+) -> str | None:
+    try:
+        return checked_history_baseline(
+            manifest, tip, object_type=git.object_type,
+            is_ancestor=git.is_ancestor,
+        )
+    except WorkflowError:
+        if redact:
+            raise WorkflowError("CI 发布历史基线无效，无法继续审计。") from None
+        raise
+
+
+def _history(git: GitAudit, tip: str, *excluded: str | None) -> list[str]:
+    revs = (f"^{oid}" for oid in excluded if oid is not None)
+    return _text(git.read("rev-list", tip, *revs)).splitlines()
+
+
+def _audit_history(
+    git: GitAudit, manifest: dict, tip: str, baseline: str | None, *,
+    remote_base: str | None = None, exclude: str | None = None,
+    include_tip: bool = True, development: bool = False, redact: bool = False,
+    checked: set[tuple[str, bool]] | None = None,
+) -> None:
+    checks = set() if checked is None else checked
+    full_checks = None
+    if baseline is not None or remote_base is not None:
+        full_checks = set(_history(git, tip, baseline, remote_base))
+    commits = _history(git, tip, exclude)
+    if include_tip:
+        # The tip always gets the full policy, even when it equals the baseline.
+        _audit_commit(git, manifest, tip, False, development, redact, checks)
+    for commit in commits:
+        if include_tip and commit == tip:
+            continue
+        exempt = full_checks is not None and commit not in full_checks
+        _audit_commit(git, manifest, commit, exempt, development, redact, checks)
+
+
+def _audit_commit(
+    git: GitAudit, manifest: dict, commit: str, exempt: bool,
+    development: bool, redact: bool, checked: set[tuple[str, bool]],
+) -> None:
+    if (commit, exempt) in checked or (commit, False) in checked:
+        return
+    _audit(
+        manifest, git.tree_paths(commit), f"提交 {commit} ",
+        development=development, redact=redact, historical_exemption=exempt,
+    )
+    checked.add((commit, exempt))
+
+
+def _audit_reference(
+    git: GitAudit, manifest: dict, tip: str, remote_base: str | None, *,
+    redact: bool = False, checked: set[tuple[str, bool]] | None = None,
+) -> None:
+    baseline = _checked_baseline(git, manifest, tip, redact=redact)
+    if remote_base is not None and not git.is_ancestor(remote_base, tip):
+        remote_base = None
+    _audit_history(
+        git, manifest, tip, baseline, remote_base=remote_base,
+        redact=redact, checked=checked,
+    )
 
 
 def _push(git: GitAudit, remote_name: str, remote_url: str) -> None:
     manifest = None
-    checked: set[str] = set()
+    checked: set[tuple[str, bool]] = set()
     private = False
     started = False
     for line in sys.stdin.buffer:
@@ -265,17 +425,15 @@ def _push(git: GitAudit, remote_name: str, remote_url: str) -> None:
             continue
         if manifest is None:
             manifest = git.workflow_policy()
-        base = None if _is_zero(remote_oid) else git.resolve_commit(remote_oid.decode("ascii"))
-        for commit in _history(git, tip, base):
-            if commit in checked:
-                continue
-            try:
-                _audit(manifest, git.tree_paths(commit), f"提交 {commit} ")
-            except WorkflowError:
-                if not private:
-                    print(_TAG_HINT, file=sys.stderr)
-                raise
-            checked.add(commit)
+        try:
+            remote_base = None
+            if not _is_zero(remote_oid):
+                remote_base = git.resolve_commit(remote_oid.decode("ascii"))
+            _audit_reference(git, manifest, tip, remote_base, checked=checked)
+        except WorkflowError:
+            if not private:
+                print(_TAG_HINT, file=sys.stderr)
+            raise
 
 
 def _ci(git: GitAudit, before: str | None, after: str) -> None:
@@ -296,8 +454,7 @@ def _ci(git: GitAudit, before: str | None, after: str) -> None:
         base = git.resolve_commit(before)
         if base is None:
             raise WorkflowError("CI 缺少基线对象，请补齐历史后重试。")
-    for commit in _history(git, tip, base):
-        _audit(manifest, git.tree_paths(commit), f"提交 {commit} ", redact=True)
+    _audit_reference(git, manifest, tip, base, redact=True)
 
 
 def main(argv: list[str] | None = None) -> int:

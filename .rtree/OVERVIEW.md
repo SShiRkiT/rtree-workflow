@@ -33,3 +33,5 @@ rtree-workflow 为 Git 项目提供可跨会话恢复的 Agent 编排方式：�
 3. **Execute**：主代理拆树并行派工，子代理独占文件边界，按事件即时留痕。
 4. **Sync & Commit** 运行只读同步诊断，核对已更新文件、暂缓原因和责任节点，再提交研发历史。
 5. **Publish** 每次调用 `rtree_publish(dry_run=true)` 核对完整树路径清单、违规、文件数与增删改，依据当次预演取得正式发布审批。允许路径内的正文仍需人工审阅。
+
+存量项目可通过升级预览确认旧公开尖端的完整 OID，将批准的 `publish_policy.history_baseline` 提交到研发主线。该固定边界允许在保留旧公开历史的同时发布纯净修复提交。新候选树和基线后的公开历史仍受项目策略约束，完整公开历史仍受工作流元数据禁令约束。可信远端 CI 使用同一固定基线。[ADR-0008](<.decisions-files/0008-public-history-baseline.md>)

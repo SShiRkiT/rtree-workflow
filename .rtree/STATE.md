@@ -30,6 +30,7 @@
   - `[x]` **03-hooks-ci**：双 Git 钩子与可信 CI 检查器定向验收通过。｜[任务详档](<.state-files/M05-publish-policy/03-hooks-ci.md>)
   - `[x]` **04-docs**：文档、Skill 与受管入口迁移定向验收通过。｜[任务详档](<.state-files/M05-publish-policy/04-docs.md>)
   - `[x]` **05-integration**：临时仓库中 CLI 与真实 MCP stdio 协议验收通过。｜[任务详档](<.state-files/M05-publish-policy/05-integration.md>)
+- `[x]` **M06：公开历史基线与存量项目修复发布**｜定向与全量验收通过｜[阶段详档](<.state-files/M06-history-baseline/_stage.md>)
 
 ## 基线与下一步
 

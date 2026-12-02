@@ -5,7 +5,7 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from . import _markdown, git_ops
 from .policy import audit_paths, default_sections, scan_root, validate_manifest
@@ -50,6 +50,7 @@ from .models import (
     Migration,
     Mode,
     ProjectFacts,
+    PublishPolicyData,
     WorkflowError,
 )
 
@@ -78,6 +79,15 @@ _V1_HOOK_HASHES = {
 _V2_LEGACY_HOOK_HASHES = {
     "pre-merge-commit": "8862b76a8cf370e7823b55b83f7801b3ce6da425ef00e07fb8c6b19ca0fa5f91",
     "pre-push": "58142249d36bf7758e36a1daeb2d126590f9781a192df2942c8d6cd5c93f50bb",
+}
+
+_M05_HOOK_HASHES = {
+    "pre-merge-commit": (
+        "27e06ae80d777a9b71050e2a1b9dced67faaf86021ba0823c4b10576924f4385"
+    ),
+    "pre-push": (
+        "094e401bbb7fa6c9c9d09b7981b73f78da0f68e3439828388e4ef8a412ced23f"
+    ),
 }
 
 
@@ -194,7 +204,7 @@ def _manifest_data(
         templates_sha256=_template_hashes(),
         git_model=git_model,
         publish_branch=PUBLISH_BRANCH if git_model == GIT_MODEL_V2 else "",
-        publish_policy=sections["publish_policy"],
+        publish_policy=cast(PublishPolicyData, sections["publish_policy"]),
         workspace_hygiene=sections["workspace_hygiene"],
     ).to_dict()
 
@@ -908,13 +918,19 @@ def rtree_sync_check(path: str | Path) -> _Result:
         branch = current_branch(root) if git_repo else None
         manifest, status = _manifest(root)
         violations = []
+        history_baseline = None
+        warnings: list[str] = []
         try:
             if status == "missing" and not git_repo:
                 manifest = {"template_version": TEMPLATE_VERSION, **default_sections()}
             validate_manifest(manifest)
             violations = _workspace_policy_audit(root, manifest, changes)
             if git_repo:
-                violations.extend(_committed_policy_audit(root, manifest))
+                committed, history_baseline = _committed_policy_audit(root, manifest)
+                violations.extend(committed)
+            else:
+                git_ops.public_history_baseline(root, manifest, None)
+            warnings.extend(_history_baseline_warnings(history_baseline))
         except WorkflowError as exc:
             policy_error = str(exc)
         else:
@@ -963,41 +979,61 @@ def rtree_sync_check(path: str | Path) -> _Result:
             summary = "工作区干净，无需同步提醒。" if git_repo else (
                 "工作区不是 Git 仓库，未发现可诊断变更。"
             )
+        if warnings:
+            summary += " 公开基线尖端仍有待清理路径。"
         return {
             "ok": not errors, "branch": branch, "changes": changes,
             "suggestions": suggestions, "summary": summary,
-            "violations": violations, "errors": errors,
+            "violations": violations, "errors": errors, "warnings": warnings,
+            "history_baseline": history_baseline,
             **({"error": "；".join(errors)} if errors else {}),
         }
     except _ERRORS as exc:
         return _failure(exc)
 
 
-def _committed_policy_audit(root: Path, manifest: _Result) -> list[dict]:
+def _history_baseline_warnings(history_baseline: _Result | None) -> list[str]:
+    if history_baseline is None:
+        return []
+    return [
+        f"公开尖端仍为历史基线 {history_baseline['commit']}，待清理："
+        f"{item['path']} ({item['reason']})"
+        for item in history_baseline["violations"]
+    ]
+
+
+def _committed_policy_audit(
+    root: Path, manifest: _Result,
+) -> tuple[list[dict], _Result | None]:
     violations = []
     workflow = ref_commit(root, WORKFLOW_REF)
-    publish_oid = ref_commit(root, PUBLISH_REF)
+    publish_oid = git_ops.public_tip(root)
+    baseline = git_ops.public_history_baseline(root, manifest, publish_oid)
     head = ref_commit(root, "HEAD")
     for scope, oid in (("development_tip", workflow), ("checkout", head)):
         if oid is None or (scope == "checkout" and oid in (workflow, publish_oid)):
             continue
-        paths = git_ops.projected_paths(git_ops.tree_entries(root, oid))
-        violations.extend({**item, "scope": scope} for item in audit_paths(manifest, paths))
+        violations.extend(
+            {**item, "scope": scope}
+            for item in git_ops.audit_tree(root, manifest, oid, project_tree=True)
+        )
+    history_baseline = None
     if publish_oid is not None:
-        public_paths = git_ops.tree_entries(root, publish_oid)
-        tip = [
-            *audit_paths(manifest, public_paths),
-            *git_ops.metadata_violations(
-                git_ops.tree_contains_workflow_metadata(root, publish_oid)
-            ),
-        ]
-        violations.extend({**item, "scope": "publish_tip"} for item in tip)
+        tip = git_ops.audit_tree(root, manifest, publish_oid)
+        history = git_ops.audit_history(root, manifest, publish_oid)
+        if baseline is not None:
+            history_baseline = {"commit": baseline, "violations": []}
+        if baseline == publish_oid and not history:
+            history_baseline["violations"] = [
+                {**item, "scope": "publish_tip"} for item in tip
+            ]
+        else:
+            violations.extend({**item, "scope": "publish_tip"} for item in tip)
         violations.extend(
             {**item, "scope": "publish_history"}
-            for item in git_ops.audit_history(root, manifest, publish_oid)
-            if item not in tip
+            for item in history if item not in tip
         )
-    return violations
+    return violations, history_baseline
 
 
 def _publish_gate_errors(root: Path, oid: str) -> list[str]:
@@ -1029,6 +1065,7 @@ def rtree_validate(
     info: list[str] = []
     metrics: _Result = {"line_counts": {}, "line_limits": LINE_LIMITS.copy()}
     violations: list[dict] = []
+    history_baseline = None
     try:
         root = project_root(path)
         manifest, status = _manifest(root)
@@ -1101,15 +1138,23 @@ def rtree_validate(
         if status == "present" and not (
             model == GIT_MODEL_V1
             and manifest.get("template_version") == _V1_TEMPLATE_VERSION
+            and not (
+                isinstance(manifest.get("publish_policy"), dict)
+                and "history_baseline" in manifest["publish_policy"]
+            )
         ):
             validate_manifest(manifest)
             changes = git_ops.worktree_changes(root) if facts.state == "GitRepo" else []
             violations = _workspace_policy_audit(root, manifest, changes)
             if facts.state == "GitRepo":
-                violations.extend(_committed_policy_audit(root, manifest))
+                committed, history_baseline = _committed_policy_audit(root, manifest)
+                violations.extend(committed)
+            else:
+                git_ops.public_history_baseline(root, manifest, None)
+            warnings.extend(_history_baseline_warnings(history_baseline))
             errors.extend(
                 _policy_error(item) for item in violations
-                if item.get("kind") != "metadata"
+                if item.get("kind") != "metadata" or model != GIT_MODEL_V2
             )
         metrics["hooks_sha256"] = hooks
     except _ERRORS as exc:
@@ -1133,6 +1178,7 @@ def rtree_validate(
         "info": info_payload,
         "metrics": metrics,
         "violations": violations,
+        "history_baseline": history_baseline,
     }
 
 
@@ -1158,6 +1204,54 @@ def _migration_base(
     return target
 
 
+def _upgrade_history_baseline(
+    root: Path,
+    manifest: ManifestData,
+    workflow_oid: str | None,
+    publish_oid: str | None,
+    *,
+    dry_run: bool,
+) -> _Result | None:
+    baseline = git_ops.public_history_baseline(root, manifest, publish_oid)
+    if workflow_oid is not None:
+        committed = git_ops.committed_manifest(root, workflow_oid)
+        policy = committed.get("publish_policy") if committed is not None else None
+        if isinstance(policy, dict) and "history_baseline" in policy:
+            trusted = git_ops.public_history_baseline(root, committed, publish_oid)
+            if baseline != trusted:
+                raise WorkflowError(
+                    f"工作区历史基线与已提交的历史基线 {trusted} 不一致，"
+                    "请恢复已提交的基线后重试。"
+                )
+    if publish_oid is None:
+        return None
+    violations = git_ops.audit_history(root, manifest, publish_oid)
+    if baseline is not None:
+        blockers = violations
+    else:
+        historical = {
+            **manifest,
+            "publish_policy": {**manifest["publish_policy"],
+                               "history_baseline": publish_oid},
+        }
+        blockers = git_ops.audit_history(root, historical, publish_oid)
+    if blockers:
+        details = "；".join(
+            _policy_error({**item, "scope": "publish_history"}) for item in blockers
+        )
+        raise WorkflowError(f"公开历史存在无法豁免的路径：{details}")
+    if baseline is not None:
+        return {"commit": baseline, "action": "preserved",
+                "reason": "保留现有公开历史基线。", "violations": []}
+    if violations:
+        manifest["publish_policy"]["history_baseline"] = publish_oid
+        return {"commit": publish_oid,
+                "action": "proposed" if dry_run else "added",
+                "reason": "现有公开历史命中项目发布路径策略。",
+                "violations": violations}
+    return None
+
+
 def rtree_upgrade(
     path: str | Path,
     dry_run: bool = False,
@@ -1181,11 +1275,11 @@ def rtree_upgrade(
         if git_repo:
             assert_git_root(root)
             workflow_oid = ref_commit(root, WORKFLOW_REF)
-            publish_oid = ref_commit(root, PUBLISH_REF)
+            publish_oid = git_ops.public_tip(root)
             directory, hooks = plan_hooks(
                 root,
                 {
-                    name: (digest, _V2_LEGACY_HOOK_HASHES[name])
+                    name: (digest, _V2_LEGACY_HOOK_HASHES[name], _M05_HOOK_HASHES[name])
                     for name, digest in _V1_HOOK_HASHES.items()
                 },
                 upgrade=True,
@@ -1238,6 +1332,9 @@ def rtree_upgrade(
         manifest = _manifest_data(
             previous, hashes, git_model=model, policy_sections=sections,
         )
+        history_baseline = _upgrade_history_baseline(
+            root, manifest, workflow_oid, publish_oid, dry_run=dry_run,
+        )
         data = _json_bytes(manifest)
         destination = local_path(root, MANIFEST_PATH)
         proposed = [*branch_changes, *(f"git:hook:{hook}" for hook in hooks)]
@@ -1278,9 +1375,15 @@ def rtree_upgrade(
                 changed.append("AGENTS.md")
             if write_bytes(destination, data):
                 changed.append(MANIFEST_PATH)
-        return {"ok": True, "dry_run": dry_run, "proposed": proposed,
-                "changed": changed, "manifest": manifest,
-                "local_exclude": local_exclude}
+        return {
+            "ok": True,
+            "dry_run": dry_run,
+            "proposed": proposed,
+            "changed": changed,
+            "manifest": manifest,
+            "local_exclude": local_exclude,
+            "history_baseline": history_baseline,
+        }
     except _ERRORS as exc:
         return {**_failure(exc), "dry_run": dry_run, "changed": changed,
                 "local_exclude": local_exclude}

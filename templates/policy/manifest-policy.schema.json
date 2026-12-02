@@ -21,6 +21,13 @@
         "allow_paths": {
           "type": "array",
           "items": {"$ref": "#/$defs/relativeGlob"}
+        },
+        "history_baseline": {
+          "type": "string",
+          "minLength": 40,
+          "maxLength": 40,
+          "pattern": "^[0-9A-Fa-f]{40}$",
+          "description": "Optional full commit object ID for historical publication audit."
         }
       }
     },
