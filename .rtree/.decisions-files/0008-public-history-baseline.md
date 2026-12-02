@@ -1,6 +1,6 @@
 # ADR-0008 · 公开历史基线
 
-**状态：** 已接受，M06 实现与验收进行中。\
+**状态：** 已接受，M06 已实现并通过定向与全量验收。\
 **回退基线：** `release-base/v2.2.0`（`a42ab4ddd7d5f2cf08a3d6f4996e82b2e8c48172`）。\
 **关联阶段：** [M06](<../.state-files/M06-history-baseline/_stage.md>)。
 

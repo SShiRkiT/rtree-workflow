@@ -1,6 +1,6 @@
 # rtree-workflow 当前状态
 
-**当前焦点：** 暂无进行中的研发节点。
+**当前焦点：** M07 未合并废弃分支归档实施中。
 
 **状态标记：** `[ ]` 待办，`[>]` 进行中，`[x]` 阶段已定稿或子项已交付（子项交付不等于阶段通过用户验收）。
 
@@ -31,6 +31,7 @@
   - `[x]` **04-docs**：文档、Skill 与受管入口迁移定向验收通过。｜[任务详档](<.state-files/M05-publish-policy/04-docs.md>)
   - `[x]` **05-integration**：临时仓库中 CLI 与真实 MCP stdio 协议验收通过。｜[任务详档](<.state-files/M05-publish-policy/05-integration.md>)
 - `[x]` **M06：公开历史基线与存量项目修复发布**｜定向与全量验收通过｜[阶段详档](<.state-files/M06-history-baseline/_stage.md>)
+- `[>]` **M07：未合并废弃分支归档**｜已开工｜[阶段详档](<.state-files/M07-abandoned-branch/_stage.md>)
 
 ## 基线与下一步
 
