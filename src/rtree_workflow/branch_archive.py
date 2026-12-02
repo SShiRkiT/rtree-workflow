@@ -245,6 +245,8 @@ def _json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def _tag_record(root: Path, ref: str, oid: str) -> dict[str, object]:
     _complete_history(root)
+    if not git_ops._is_abandoned_archive_ref(ref):
+        raise WorkflowError("新版归档引用命名无效。")
     if git_ops._is_symbolic_ref(root, ref):
         raise WorkflowError("归档引用不得为符号引用。")
     if _text(root, "cat-file", "-t", oid) != "tag":
@@ -488,7 +490,7 @@ def inspect_archives(root: Path) -> dict[str, object]:
                 oid = _ref_oid(root, ref)
                 if oid is None:
                     raise WorkflowError("枚举后归档引用消失。")
-                if ref.startswith(_ARCHIVE_PREFIX):
+                if git_ops._is_abandoned_archive_ref(ref):
                     records.append(_tag_record(root, ref, oid))
                     continue
                 record: dict[str, object] = {
@@ -498,16 +500,23 @@ def inspect_archives(root: Path) -> dict[str, object]:
                 }
                 try:
                     _complete_history(root)
-                    tip = git_ops._resolve_commit(root, ref)
-                    record["tip_oid"] = tip
-                    workflow = _commit_ref(root, WORKFLOW_REF)
-                    if (
-                        tip is not None and workflow is not None
-                        and git_ops._is_ancestor(root, tip, workflow)
-                    ):
-                        record["status"] = "merged"
                 except (OSError, ValueError, WorkflowError) as exc:
                     info.append(f"{ref}：无法证明 legacy 合并关系：{exc}")
+                else:
+                    if git_ops._tag_chain_has_archive_marker(root, oid):
+                        records.append(_tag_record(root, ref, oid))
+                        continue
+                    try:
+                        tip = git_ops._resolve_commit(root, ref)
+                        record["tip_oid"] = tip
+                        workflow = _commit_ref(root, WORKFLOW_REF)
+                        if (
+                            tip is not None and workflow is not None
+                            and git_ops._is_ancestor(root, tip, workflow)
+                        ):
+                            record["status"] = "merged"
+                    except (OSError, ValueError, WorkflowError) as exc:
+                        info.append(f"{ref}：无法证明 legacy 合并关系：{exc}")
                 if record["status"] == "unclassified":
                     info.append(f"{ref}：legacy 归档未分类，未假定已合并。")
                 records.append(record)

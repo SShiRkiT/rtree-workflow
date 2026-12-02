@@ -633,6 +633,48 @@ def _git_with_index(
     return _checked(result)
 
 
+def _is_abandoned_archive_ref(ref: str) -> bool:
+    """Recognize the complete reserved path for a new abandoned archive."""
+    return re.fullmatch(
+        r"refs/tags/archive/abandoned/(?:feat|fix|refactor)/"
+        r"[^/]+(?:/[^/]+)*/(?:[0-9a-f]{40}|[0-9a-f]{64})",
+        ref,
+    ) is not None
+
+
+def _tag_chain_has_archive_marker(root: Path, oid: str) -> bool:
+    """Find an archive kind marker in a tag chain without trusting its schema."""
+    seen: set[str] = set()
+    while _text(root, "cat-file", "-t", oid) == "tag":
+        if oid in seen:
+            raise WorkflowError("附注 Tag 链存在循环，无法审查发布来源。")
+        seen.add(oid)
+        headers, separator, message = git(root, "cat-file", "tag", oid).partition(
+            b"\n\n"
+        )
+        if not separator:
+            raise WorkflowError("附注 Tag 对象不完整，无法审查发布来源。")
+        try:
+            marker, _ = json.JSONDecoder().raw_decode(
+                message.decode("utf-8", errors="replace").lstrip()
+            )
+        except (ValueError, RecursionError):
+            # A damaged JSON document must not erase an explicit archive identity.
+            if re.search(rb'"kind"\s*:\s*"rtree\.branch-archive"', message):
+                return True
+            marker = None
+        if (
+            isinstance(marker, dict)
+            and marker.get("kind") == "rtree.branch-archive"
+        ):
+            return True
+        target = headers.split(b"\n", 1)[0].removeprefix(b"object ")
+        if re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", target) is None:
+            raise WorkflowError("附注 Tag 目标无效，无法审查发布来源。")
+        oid = target.decode("ascii")
+    return False
+
+
 def _reject_abandoned_publish_input(root: Path, revision: str, label: str) -> None:
     """Reject archive provenance before peeling a publication input to a commit."""
     # Also inspect the original tag when callers explicitly request ^{commit}.
@@ -659,31 +701,8 @@ def _reject_abandoned_publish_input(root: Path, revision: str, label: str) -> No
     if original.returncode == 1:
         return
     oid = _checked(original).decode("ascii").strip()
-    seen: set[str] = set()
-    while _text(root, "cat-file", "-t", oid) == "tag":
-        if oid in seen:
-            raise WorkflowError("附注 Tag 链存在循环，无法审查发布来源。")
-        seen.add(oid)
-        headers, separator, message = git(root, "cat-file", "tag", oid).partition(
-            b"\n\n"
-        )
-        if not separator:
-            raise WorkflowError("附注 Tag 对象不完整，无法审查发布来源。")
-        try:
-            marker, _ = json.JSONDecoder().raw_decode(
-                message.decode("utf-8", errors="replace").lstrip()
-            )
-        except (ValueError, RecursionError):
-            marker = None
-        if (
-            isinstance(marker, dict)
-            and marker.get("kind") == "rtree.branch-archive"
-        ):
-            raise WorkflowError(f"{label}含废弃归档附注对象，禁止用于发布。")
-        target = headers.split(b"\n", 1)[0].removeprefix(b"object ")
-        if re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", target) is None:
-            raise WorkflowError("附注 Tag 目标无效，无法审查发布来源。")
-        oid = target.decode("ascii")
+    if _tag_chain_has_archive_marker(root, oid):
+        raise WorkflowError(f"{label}含废弃归档附注对象，禁止用于发布。")
 
 
 def _source_commit(root: Path, source: str | None, workflow: str) -> str:
@@ -800,6 +819,13 @@ def audit_history(root: Path, manifest: dict, oid: str) -> list[dict]:
     ranges = [(False, [oid])]
     if baseline is not None:
         ranges = [(True, [baseline]), (False, [oid, f"^{baseline}"])]
+    return _audit_history_ranges(root, manifest, ranges)
+
+
+def _audit_history_ranges(
+    root: Path, manifest: dict, ranges: Iterable[tuple[bool, list[str]]],
+) -> list[dict]:
+    """Audit caller-selected ranges with independent tree deduplication."""
     violations: list[dict] = []
     for historical_exemption, revisions in ranges:
         trees = _text(
@@ -957,9 +983,16 @@ def publish_clean_tree(
             {**item, "scope": "workspace_root"} for item in scan_root(root, manifest)
         )
         for parent in parents:
+            if baseline is not None and parent != previous:
+                # The fixed cutoff was verified against previous, not this fork.
+                history = _audit_history_ranges(root, manifest, [
+                    (True, [parent]), (False, [parent, f"^{baseline}"]),
+                ])
+            else:
+                history = audit_history(root, manifest, parent)
             violations.extend(
                 {**item, "scope": "public_history", "parent": parent}
-                for item in audit_history(root, manifest, parent)
+                for item in history
             )
         public_set = set(public)
         delta = {
@@ -1071,6 +1104,8 @@ def archive_branch(
         ).returncode:
             raise WorkflowError("合并提交不在 rtree-workflow 历史上。")
         tag = f"refs/tags/{ARCHIVE_TAG_PREFIX}{branch}"
+        if _is_abandoned_archive_ref(tag):
+            raise WorkflowError("分支名会占用新版废弃归档保留路径，请重命名分支后再归档。")
         if _resolve_commit(root, tag) is not None:
             raise WorkflowError(f"归档 Tag 已存在：{ARCHIVE_TAG_PREFIX}{branch}")
         _ref_transaction(root, [
