@@ -6,14 +6,17 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, BinaryIO
 
-from . import archive_branch, engine, publish
+from . import abandon_branch, archive_branch, engine, publish
 from .models import TEMPLATE_VERSION
 
 _Json = dict[str, Any]
 _PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
 # Keep these checks at runtime to conserve the MCP descriptor budget.
-_NON_BLANK_ARGUMENTS = frozenset({"path", "expected_fingerprint", "message"})
+_NON_BLANK_ARGUMENTS = frozenset({
+    "path", "expected_fingerprint", "message", "reason", "superseded_by",
+    "confirm_token", "branch",
+})
 _PATH = {
     "type": "string",
 }
@@ -127,6 +130,19 @@ _TOOLS = {
             "confirmed": {"type": "boolean"},
         },
         required=("path", "branch", "merge_commit"),
+    ),
+    "rtree_abandon_branch": Tool(
+        abandon_branch,
+        "废弃归档。",
+        {
+            "path": _PATH,
+            "branch": {"type": "string"},
+            "reason": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "superseded_by": {"type": "string"},
+            "confirm_token": {"type": "string"},
+        },
+        required=("path", "branch", "reason"),
     ),
     "rtree_sync_check": Tool(
         engine.rtree_sync_check,

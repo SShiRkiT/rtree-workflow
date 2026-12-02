@@ -15,6 +15,7 @@ from .engine import (
 )
 
 __all__ = [
+    "abandon_branch",
     "archive_branch",
     "publish",
     "rtree_apply",
@@ -44,6 +45,26 @@ def publish(
         upstream_commit=upstream_commit,
         strategy=strategy,
         dry_run=dry_run,
+    )
+
+
+def abandon_branch(
+    root: Path | str,
+    *,
+    branch: str,
+    reason: str,
+    confirmed: bool = False,
+    superseded_by: str | None = None,
+    confirm_token: str | None = None,
+) -> dict[str, Any]:
+    """Preview or explicitly confirm archival of unmerged development."""
+    return engine.abandon_branch(
+        root,
+        branch=branch,
+        reason=reason,
+        confirmed=confirmed,
+        superseded_by=superseded_by,
+        confirm_token=confirm_token,
     )
 
 

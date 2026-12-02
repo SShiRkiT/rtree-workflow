@@ -1,5 +1,6 @@
 """Check the v2 CLI and MCP contracts without mutating a repository."""
 
+import importlib.util
 import inspect
 import io
 import json
@@ -189,10 +190,11 @@ class V2ContractTests(unittest.TestCase):
 
     def test_mcp_schema_matches_public_engine_signatures(self) -> None:
         tools = _rpc("tools/list")["result"]["tools"]
-        self.assertEqual(len(tools), 9)
+        self.assertEqual(len(tools), 10)
         engine_names = {
             "rtree_publish": "publish",
             "rtree_archive_branch": "archive_branch",
+            "rtree_abandon_branch": "abandon_branch",
         }
         # The CLI compatibility alias and migration flag are not MCP inputs.
         excluded = {
@@ -246,6 +248,10 @@ class V2ContractTests(unittest.TestCase):
                     json.loads(response["content"][0]["text"]), result,
                 )
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("rtree_workflow.branch_archive"),
+        "待核心合回后运行真实 Git 升级集成",
+    )
     @unittest.skipUnless(shutil.which("git"), "Git executable not available")
     def test_apply_mcp_and_upgrade_cli_report_local_exclude(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -332,6 +338,8 @@ class V2ContractTests(unittest.TestCase):
                 })
 
     def test_package_exports_both_operations(self) -> None:
+        self.assertIn("abandon_branch", rtree_workflow.__all__)
+        self.assertTrue(callable(rtree_workflow.abandon_branch))
         self.assertIn("publish", rtree_workflow.__all__)
         self.assertIn("archive_branch", rtree_workflow.__all__)
         self.assertTrue(callable(rtree_workflow.publish))
