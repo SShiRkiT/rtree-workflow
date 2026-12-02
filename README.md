@@ -69,7 +69,7 @@ MCP 服务共 10 个工具：`rtree_inspect`、`rtree_plan`、`rtree_apply`、`r
 rtree-workflow archive-branch <path> --branch feat/login --merge-commit <合回提交> --confirmed
 
 # 未合并废弃分支：先预览，取得令牌与拟归档引用后再执行
-rtree-workflow abandon-branch <path> --branch feat/legacy --reason "方案被 ADR-0012 取代"
+rtree-workflow abandon-branch <path> --branch feat/legacy --reason "方案被 ADR-0012 取代" --superseded-by ADR-0012
 rtree-workflow abandon-branch <path> --branch feat/legacy --reason "方案被 ADR-0012 取代" \
   --superseded-by ADR-0012 --confirmed --confirm-token <预览返回的令牌>
 ```
@@ -81,7 +81,7 @@ rtree-workflow abandon-branch <path> --branch feat/legacy --reason "方案被 AD
 | 已合回并验收 | `rtree_archive_branch` | `refs/tags/archive/<branch>` | 合回提交 `merge_commit` | 分支尖端已包含在合回提交与研发历史中。 |
 | 未合入即放弃 | `rtree_abandon_branch` | `refs/tags/archive/abandoned/<branch>/<完整tip_oid>` | 废弃分支尖端 | 取消原因已提交到研发主线，且分支存在未合入提交。 |
 
-废弃归档使用附注 Tag，正文记录 `kind=rtree.branch-archive`、`schema_version=1`、`status=abandoned`、分支、尖端与共同祖先 OID、研发尖端、原因、替代依据、创建时间和计划指纹。执行时先造出并校验 Tag 对象，再在单个 Git 引用事务中验证研发尖端、创建归档引用并删除预期分支；失败保留分支，不做裸 `git branch -D`。事务只保证引用更新原子，不含外部 Git 工作树切换。归档不自动推送；`archive/*`、`archive/abandoned/*` 与 `release-base/*` 不得改名发往客户，历史基线对归档拦截没有豁免。取消文档必须先提交到研发主线；恢复历史时先确认新方向并登记 ADR，再从归档尖端建立新的短期分支，不改动旧归档。
+废弃归档使用附注 Tag，正文记录 `kind=rtree.branch-archive`、`schema_version=1`、`status=abandoned`、分支、尖端与共同祖先 OID、研发尖端、原因、替代依据、创建时间和计划指纹。执行时先造出并校验 Tag 对象，再在单个 Git 引用事务中验证研发尖端、创建归档引用并删除预期分支；引用事务失败保留分支，不做裸 `git branch -D`。事务已提交而回读异常时，`ok=false` 表示未确认成功，不等于一定未执行：应依据回执中的 `executed`、`deleted`、`archive_oid` 核对实际引用，再用 `inspect` 确认归档与分支状态后处理。事务只保证引用更新原子，不含外部 Git 工作树切换。归档不自动推送；`archive/*`、`archive/abandoned/*` 与 `release-base/*` 不得改名发往客户，历史基线对归档拦截没有豁免。取消文档必须先提交到研发主线；恢复历史时先确认新方向并登记 ADR，再从归档尖端建立新的短期分支，不改动旧归档。
 
 ## 快速开始
 
