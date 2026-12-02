@@ -103,8 +103,11 @@ def test_ci_example_audits_raw_tag_and_passes_event_ref():
     ).read_text(encoding="utf-8")
     assert '--ref-name "$GITHUB_REF"' in example
     assert 'AFTER="$tag_oid"' in example
+    binding = example.index('if [[ "$event_after" != "$tag_oid" ]]')
+    assert example.index('tag_oid=$(git ') < binding
+    assert binding < example.index('AFTER="$tag_oid"')
     assert example.index('AFTER="$tag_oid"') < example.index(' ci --repo ')
-    assert example.index(' ci --repo ') < example.index('tag_tip=$(git ')
+    assert 'tag_tip=$(git ' not in example
     assert 'ref: ${{ vars.RTREE_AUDITOR_COMMIT }}' in example
     assert 'RTREE_PUBLISH_POLICY_JSON: ${{ secrets.' in example
     assert 'refs/tags/archive/' not in example

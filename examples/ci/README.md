@@ -2,6 +2,8 @@
 
 [GitHub Actions 样例](<github-public-policy.yml>) 审计 PR 合并结果、合并队列提交、公开分支及 Tag 推送。候选仓库仅以裸仓库方式取得完整 Git 对象。样例在 GitHub.com 的公开仓库运行。
 
+Tag 推送先按事件引用名抓取原始对象，并在调用可信审计器之前，要求抓取对象的完整 OID 与事件 `after` 精确相等。附注 Tag 必须由事件提供原始 Tag 对象 OID；仅提供解引用后的 commit OID 无法证明原始 Tag 身份，样例会明确拒绝。即使两个附注 Tag 指向同一个提交，只要事件对象与抓取对象不同也会拒绝。轻量 Tag 的原始对象就是 commit，匹配时可正常审计。匹配成功后，审计器仍检查完整原始对象，包含附注归档标记；不会退化为只审计 commit。
+
 ## 部署
 
 1. 在维护者控制的公开镜像保留经过审查的 R-Tree 版本，使其包含审计模块。将 `YOUR-ORG/YOUR-PUBLIC-TRUSTED-RTREE-MIRROR` 改为该镜像，将组织或仓库 Actions 变量 `RTREE_AUDITOR_COMMIT` 设为该版本完整的 40 位提交 SHA。只有受信维护者可以修改镜像、工作流和变量。
