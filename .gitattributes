@@ -1,0 +1,6 @@
+# Canonical mother-repository resources must retain exact LF bytes.
+/templates/** text eol=lf
+/skills/rtree-workflow/SKILL.md text eol=lf
+/.rtree/.misc/.skill/rtree-workflow/SKILL.md text eol=lf
+/.rtree/.scratch/.gitignore text eol=lf
+/.rtree/.manifest.json text eol=lf
