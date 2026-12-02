@@ -45,6 +45,7 @@ def _parser() -> argparse.ArgumentParser:
         "snapshot": "免切分支提交兼容性元数据快照",
         "publish": "生成 repo-publish 纯净发布提交",
         "archive-branch": "经确认归档并删除已合入的短期分支",
+        "abandon-branch": "预览或确认归档未合入的废弃分支",
     }
     for name, summary in summaries.items():
         sub = commands.add_parser(name, help=summary)
@@ -87,6 +88,12 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--branch", required=True, help="待归档短期分支")
             sub.add_argument("--merge-commit", required=True, help="合回提交")
             sub.add_argument("--confirmed", action="store_true")
+        if name == "abandon-branch":
+            sub.add_argument("--branch", required=True, help="待废弃短期分支")
+            sub.add_argument("--reason", required=True, help="非空取消原因")
+            sub.add_argument("--superseded-by", help="可选替代依据")
+            sub.add_argument("--confirmed", action="store_true")
+            sub.add_argument("--confirm-token", help="当前预览计划指纹")
     commands.add_parser("mcp", help="启动只使用标准输入输出的 MCP 服务")
     return parser
 
@@ -99,6 +106,8 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
         return engine.publish(values.pop("path"), **values)
     if command == "archive-branch":
         return engine.archive_branch(values.pop("path"), **values)
+    if command == "abandon-branch":
+        return engine.abandon_branch(values.pop("path"), **values)
     if command == "sync-check":
         return engine.rtree_sync_check(values.pop("path"))
     function = getattr(engine, f"rtree_{command}")

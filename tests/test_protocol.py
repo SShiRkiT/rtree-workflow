@@ -59,11 +59,11 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(init["serverInfo"]["name"], "rtree-workflow")
         self.assertTrue(init["instructions"].strip())
         tool_list = replies[1]["result"]["tools"]
-        self.assertEqual(len(tool_list), 9)
+        self.assertEqual(len(tool_list), 10)
         tools = {tool["name"]: tool for tool in tool_list}
         self.assertEqual(set(tools), {f"rtree_{name}" for name in (
             "inspect", "plan", "apply", "validate", "upgrade", "snapshot",
-            "publish", "archive_branch", "sync_check",
+            "publish", "archive_branch", "abandon_branch", "sync_check",
         )})
         self.assertEqual(tools["rtree_apply"]["inputSchema"]["required"],
                          ["path"])
@@ -72,6 +72,10 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(
             tools["rtree_archive_branch"]["inputSchema"]["required"],
             ["path", "branch", "merge_commit"],
+        )
+        self.assertEqual(
+            tools["rtree_abandon_branch"]["inputSchema"]["required"],
+            ["path", "branch", "reason"],
         )
         result = replies[2]["result"]
         self.assertFalse(result["isError"])
@@ -102,7 +106,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(instructions.strip())
         self._assert_token_budget(instructions)
         tools = listing["result"]["tools"]
-        self.assertEqual(len(tools), 9)
+        self.assertEqual(len(tools), 10)
         for tool in tools:
             with self.subTest(tool=tool["name"]):
                 self.assertTrue(tool["description"].strip())

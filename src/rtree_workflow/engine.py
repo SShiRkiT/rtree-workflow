@@ -226,6 +226,13 @@ def _is_spec_repository(root: Path) -> bool:
     return "规范母库" in agents.read_bytes().decode("utf-8", errors="replace")
 
 
+def _branch_archive_inventory(root: Path) -> _Result:
+    """Read archive records through the lazily loaded archive core."""
+    from .branch_archive import inspect_archives
+
+    return inspect_archives(root)
+
+
 def _inspect(root: Path) -> _Result:
     facts = detect(root)
     metadata = local_path(root, ".rtree")
@@ -239,6 +246,7 @@ def _inspect(root: Path) -> _Result:
     model = _git_model(manifest) if state == "present" else None
     publish_head: str | None = None
     private_remotes: list[str] = []
+    inventory: _Result = {"records": [], "errors": [], "warnings": [], "info": []}
     git: _Result = {
         "branch": None,
         "head": None,
@@ -252,6 +260,7 @@ def _inspect(root: Path) -> _Result:
         workflow_head = ref_commit(root, WORKFLOW_REF)
         publish_head = ref_commit(root, PUBLISH_REF)
         private_remotes = git_ops.get_private_backup_remotes(root)
+        inventory = _branch_archive_inventory(root)
         git.update(
             branch=current_branch(root),
             head=ref_commit(root, "HEAD"),
@@ -300,6 +309,10 @@ def _inspect(root: Path) -> _Result:
             "oid": publish_head,
         },
         "private_backup_remotes": private_remotes,
+        "branch_archives": inventory["records"],
+        "branch_archive_diagnostics": {
+            key: inventory[key] for key in ("errors", "warnings", "info")
+        },
         "rtree": {
             "exists": metadata.is_dir(),
             "files": len(meta),
@@ -494,6 +507,32 @@ def archive_branch(
             branch=branch,
             merge_commit=merge_commit,
             confirmed=confirmed,
+        )
+    except _ERRORS as exc:
+        return _failure(exc)
+
+
+def abandon_branch(
+    root: Path | str,
+    *,
+    branch: str,
+    reason: str,
+    confirmed: bool = False,
+    superseded_by: str | None = None,
+    confirm_token: str | None = None,
+) -> dict[str, Any]:
+    """Preview or confirm archival of a branch with unmerged development."""
+    try:
+        path = _git_project_root(root)
+        from .branch_archive import abandon_branch as abandon
+
+        return abandon(
+            path,
+            branch=branch,
+            reason=reason,
+            confirmed=confirmed,
+            superseded_by=superseded_by,
+            confirm_token=confirm_token,
         )
     except _ERRORS as exc:
         return _failure(exc)
@@ -727,11 +766,19 @@ def _state_semantics(value: str) -> str | None:
     text = value.strip().lower()
     if not text or text.startswith("[填写："):
         return None
-    if any(token in text for token in ("[x]", "已完成", "完成", "accepted", "implemented")):
+    if "[-]" in text:
+        return "cancelled"
+    if any(token in text for token in (
+        "[x]", "已完成", "完成", "accepted", "implemented",
+    )):
         return "completed"
-    if any(token in text for token in ("[>]", "进行中", "实施中", "in progress")):
+    if any(token in text for token in (
+        "[>]", "进行中", "实施中", "in progress",
+    )):
         return "active"
-    if any(token in text for token in ("[-]", "已取消", "取消", "cancelled", "canceled")):
+    if any(token in text for token in (
+        "已取消", "取消", "cancelled", "canceled",
+    )):
         return "cancelled"
     if any(token in text for token in ("[ ]", "待办", "未开始", "proposed", "pending")):
         return "pending"
@@ -755,6 +802,43 @@ def _read_detail_state(path: Path) -> tuple[str | None, int | None]:
     return None, None
 
 
+def _cancelled_detail_warnings(
+    root: Path, detail: Path, actual: str | None,
+) -> list[str]:
+    """Report missing fields only for explicitly cancelled task nodes."""
+    name = detail.relative_to(root).as_posix()
+    warnings: list[str] = []
+    if actual is None:
+        warnings.append(f"取消节点 {name} 缺少明确状态：[-] 已取消")
+    try:
+        text = detail.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return warnings
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        match = re.match(
+            r"^\s*\*\*(取消原因|归档引用|替代依据)：\*\*\s*(.*?)\\?\s*$",
+            line,
+        )
+        if match:
+            fields[match.group(1)] = match.group(2).strip().strip("`").strip()
+    if not fields.get("取消原因"):
+        warnings.append(f"取消节点 {name} 缺少非空取消原因")
+    archive = fields.get("归档引用", "")
+    if not archive:
+        warnings.append(f"取消节点 {name} 缺少归档引用（可先记录拟归档引用）")
+    elif not re.search(
+        r"refs/tags/archive/abandoned/(?:feat|fix|refactor)/[^\s`]+/"
+        r"(?:[0-9a-f]{64}|[0-9a-f]{40})(?=[`\s]|$)", archive,
+    ):
+        warnings.append(f"取消节点 {name} 归档引用须为完整 abandoned Tag 引用")
+    for number in re.findall(r"ADR-(\d{4})", fields.get("替代依据", "")):
+        directory = local_path(root, ".rtree/.decisions-files")
+        if not any(directory.glob(f"{number}-*.md")):
+            warnings.append(f"取消节点 {name} 替代依据指向缺失 ADR-{number}")
+    return warnings
+
+
 def _state_cross_checks(root: Path) -> tuple[list[str], list[str]]:
     """Cross-check STATE markers against explicit detail-file metadata."""
     state = local_path(root, ".rtree/STATE.md")
@@ -773,6 +857,7 @@ def _state_cross_checks(root: Path) -> tuple[list[str], list[str]]:
     branch = current_branch(root) if local_path(root, ".git").exists() else None
     feature_branch = bool(branch and branch != WORKFLOW_BRANCH
                           and branch != "repo-publish")
+    checked: set[Path] = set()
     for number, line in enumerate(lines, 1):
         match = link_pattern.match(line)
         if not match:
@@ -788,6 +873,9 @@ def _state_cross_checks(root: Path) -> tuple[list[str], list[str]]:
             errors.append(f"STATE.md:{number} 指向缺失详档：{target}")
             continue
         actual, detail_line = _read_detail_state(detail)
+        checked.add(detail)
+        if marker == "cancelled" or actual == "cancelled":
+            warnings.extend(_cancelled_detail_warnings(root, detail, actual))
         if marker is None or actual is None or marker == actual:
             continue
         location = f"{target}:{detail_line or 1}"
@@ -797,6 +885,14 @@ def _state_cross_checks(root: Path) -> tuple[list[str], list[str]]:
             warnings.append(message + "；特性分支暂缓更新总索引")
         else:
             errors.append(message)
+    directory = local_path(root, ".rtree/.state-files")
+    if directory.is_dir():
+        for detail in sorted(directory.rglob("*.md")):
+            if detail in checked:
+                continue
+            actual, _ = _read_detail_state(detail)
+            if actual == "cancelled":
+                warnings.extend(_cancelled_detail_warnings(root, detail, actual))
     return errors, warnings
 
 
@@ -969,17 +1065,26 @@ def rtree_sync_check(path: str | Path) -> _Result:
             suggestions.append({"target": ".rtree/OVERVIEW.md",
                                 "reason": "顶层源码、模板或 Skill 拓扑变更，建议检查 OVERVIEW.md。",
                                 "triggers": sorted(structural), "priority": "low"})
-        errors = [_policy_error(item) for item in violations]
+        state_errors, state_warnings = _state_cross_checks(root)
+        errors = [_policy_error(item) for item in violations] + state_errors
+        warnings.extend(state_warnings)
+        suggestions.extend(
+            {"target": ".rtree/.state-files/", "reason": warning,
+             "triggers": [], "priority": "medium"}
+            for warning in state_warnings
+        )
         if policy_error:
             errors.insert(0, policy_error)
         summary = f"检测到 {len(changes)} 项工作区变更，生成 {len(suggestions)} 条同步提醒。"
-        if errors:
+        if violations or policy_error:
             summary += " 发布策略门禁未通过，请升级清单或清理违规路径后重新检查。"
-        elif not changes:
+        if state_errors:
+            summary += " 状态索引与详档不一致，请同步节点状态。"
+        if not errors and not changes and not suggestions:
             summary = "工作区干净，无需同步提醒。" if git_repo else (
                 "工作区不是 Git 仓库，未发现可诊断变更。"
             )
-        if warnings:
+        if _history_baseline_warnings(history_baseline):
             summary += " 公开基线尖端仍有待清理路径。"
         return {
             "ok": not errors, "branch": branch, "changes": changes,
@@ -1089,6 +1194,10 @@ def rtree_validate(
                 errors.append(f"缺少受管资产：{_SCRATCH_IGNORE}")
         if facts.state == "GitRepo":
             assert_git_root(root)
+            inventory = _branch_archive_inventory(root)
+            errors.extend(inventory["errors"])
+            warnings.extend(inventory["warnings"])
+            info.extend(inventory["info"])
             hooks = hook_digests(root)
             expected = {
                 name: sha256(content) for name, content in hook_templates().items()
