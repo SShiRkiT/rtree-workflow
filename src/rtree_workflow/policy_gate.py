@@ -328,6 +328,54 @@ def _backup_ref(ref: str) -> bool:
     ))
 
 
+def _internal_ref(ref: str) -> bool:
+    return ref.startswith((
+        f"refs/tags/{ARCHIVE_TAG_PREFIX}",
+        f"refs/tags/{RELEASE_BASE_TAG_PREFIX}",
+        "refs/archive/",
+    ))
+
+
+def _archive_object(git: GitAudit, oid: str) -> bool:
+    """Inspect the original object and every nested tag for the reserved marker."""
+    seen: set[str] = set()
+    while git.object_type(oid) == "tag":
+        if oid in seen:
+            raise WorkflowError("附注 Tag 链存在循环，无法审查对象身份。")
+        seen.add(oid)
+        raw = git.read("cat-file", "tag", oid) or b""
+        headers, separator, message = raw.partition(b"\n\n")
+        if not separator:
+            raise WorkflowError("附注 Tag 对象不完整，无法审查归档身份。")
+        try:
+            marker, _ = json.JSONDecoder().raw_decode(_text(message).lstrip())
+        except (ValueError, RecursionError):
+            marker = None
+        if (
+            isinstance(marker, dict)
+            and marker.get("kind") == "rtree.branch-archive"
+        ):
+            return True
+        target = headers.split(b"\n", 1)[0].removeprefix(b"object ")
+        if not _OID.fullmatch(target):
+            raise WorkflowError("附注 Tag 目标无效，无法审查归档身份。")
+        oid = target.decode("ascii")
+    return False
+
+
+def _public_identity(
+    git: GitAudit, oid: str, *, source_ref: str | None = None,
+    destination_ref: str | None = None,
+) -> None:
+    for label, ref in (("来源", source_ref), ("目标", destination_ref)):
+        if ref is not None and _internal_ref(ref):
+            raise WorkflowError(
+                f"{label}引用 {ref!r} 为内部归档或发布基线引用，禁止公开传输。"
+            )
+    if _archive_object(git, oid):
+        raise WorkflowError("候选对象含废弃归档附注对象，禁止公开传输。")
+
+
 def _checked_baseline(
     git: GitAudit, manifest: dict, tip: str, *, redact: bool = False,
 ) -> str | None:
@@ -418,14 +466,21 @@ def _push(git: GitAudit, remote_name: str, remote_url: str) -> None:
             ))
             private = any(name and name in (remote_name, remote_url) for name in names)
             started = True
-        tip = git.resolve_commit(local_oid.decode("ascii"))
-        if tip is None:
-            raise WorkflowError(f"引用 {_text(local_ref)!r} 不指向可审查的提交。")
         if private and _backup_ref(_text(remote_ref)):
+            if git.resolve_commit(local_oid.decode("ascii")) is None:
+                raise WorkflowError(f"引用 {_text(local_ref)!r} 不指向可审查的提交。")
             continue
-        if manifest is None:
-            manifest = git.workflow_policy()
         try:
+            oid = local_oid.decode("ascii")
+            _public_identity(
+                git, oid, source_ref=_text(local_ref),
+                destination_ref=_text(remote_ref),
+            )
+            tip = git.resolve_commit(oid)
+            if tip is None:
+                raise WorkflowError(f"引用 {_text(local_ref)!r} 不指向可审查的提交。")
+            if manifest is None:
+                manifest = git.workflow_policy()
             remote_base = None
             if not _is_zero(remote_oid):
                 remote_base = git.resolve_commit(remote_oid.decode("ascii"))
@@ -436,7 +491,9 @@ def _push(git: GitAudit, remote_name: str, remote_url: str) -> None:
             raise
 
 
-def _ci(git: GitAudit, before: str | None, after: str) -> None:
+def _ci(
+    git: GitAudit, before: str | None, after: str, ref_name: str | None = None,
+) -> None:
     # Only the provider supplies the policy. Never read it from the audited Git data.
     manifest = _parse_policy(os.environ.get(_CI_POLICY_ENV), redact=True)
     git.require_complete_history()
@@ -446,6 +503,12 @@ def _ci(git: GitAudit, before: str | None, after: str) -> None:
         raise WorkflowError("CI 必须提供完整的提交或 Tag 对象 ID。")
     if _is_zero(after.encode("ascii")):
         raise WorkflowError("CI 审计缺少候选提交或 Tag 对象。")
+    if ref_name is not None and (
+        not ref_name.startswith("refs/")
+        or git.read("check-ref-format", ref_name, missing_ok=True) is None
+    ):
+        raise WorkflowError("CI ref-name 必须为实际事件的完整引用名。")
+    _public_identity(git, after, destination_ref=ref_name)
     tip = git.resolve_commit(after)
     if tip is None:
         raise WorkflowError("CI 候选对象不指向可审查的提交。")
@@ -469,6 +532,7 @@ def main(argv: list[str] | None = None) -> int:
     ci.add_argument("--repo", required=True, type=Path)
     ci.add_argument("--before")
     ci.add_argument("--after", required=True)
+    ci.add_argument("--ref-name")
     args = parser.parse_args(argv)
     try:
         if args.operation == "pre-merge-commit":
@@ -476,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.operation == "pre-push":
             _push(GitAudit(Path.cwd()), args.remote_name, args.remote_url)
         else:
-            _ci(GitAudit(args.repo), args.before, args.after)
+            _ci(GitAudit(args.repo), args.before, args.after, args.ref_name)
     except (OSError, UnicodeError, WorkflowError) as exc:
         if args.operation == "pre-merge-commit":
             message = f"拒绝合并：{exc} 请改用 rtree_publish 进行纯净发布。"
