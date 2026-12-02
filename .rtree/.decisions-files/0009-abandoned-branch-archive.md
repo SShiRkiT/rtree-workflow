@@ -1,8 +1,8 @@
 # ADR-0009 · 未合并废弃分支归档
 
-**状态** Accepted，实施中。\
+**状态** Accepted，已落地并通过工程终验。\
 **回退基线** `b04b02b573f9a17bee3e09b9df96b36363b81119`（已验收的 M06）。\
-**关联阶段** [M07](<../.state-files/M07-abandoned-branch/_stage.md>)。
+**关联阶段** [M07](<../.state-files/M07-abandoned-branch/_stage.md>) · [工程终验及证据](<../.state-files/M07-abandoned-branch/05-verification.md>)。
 
 ## 背景
 

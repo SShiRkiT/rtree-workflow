@@ -18,15 +18,15 @@
   "template_version": "2.1.0",
   "templates_sha256": {
     ".rtree/.decisions-files/0000-adr-template.md": "8b76942b5764869ebff3b7efcd796a888c2db226453aed4c915f8a92b4153b06",
-    ".rtree/.misc/.skill/rtree-workflow/SKILL.md": "789283de3e1f4d4b76ba7555e8a1146cb0ca8b3a4ac0a282b63bd7e854450eb8",
+    ".rtree/.misc/.skill/rtree-workflow/SKILL.md": "0778309040e16217b3b4b4d20b84f71d03f47f1eb3f5e6175b3b1a3b77c00f86",
     ".rtree/.scratch/.gitignore": "60ff3e79d8e3d025d71337ade07cc29d4dcc064b0a3713e3d6c9f60cd723db5c",
-    ".rtree/.state-files/M01-foundation/01-feature-template.md": "4020575af0f20e9d557ff4fd8b3df675de0c84ea0db9abc6571716713936f852",
+    ".rtree/.state-files/M01-foundation/01-feature-template.md": "1fab614583e26e9cbbce37130c6141be17368e3730b3a92b85dccc41d6c00073",
     ".rtree/.state-files/M01-foundation/_stage.md": "5780d77f5933ee283a4f8efa94f0b7b8d80255bf9aa9c5cfc4ccf03be0595f20",
     ".rtree/CONTEXT.md": "fdf3c31757c1f6aa80289ba26f1986547d5ebb5a8a79667a2ecad1418f1369a7",
     ".rtree/DECISION.md": "7d0a69be819660ead36404ec78fddc11aee6eaca4fd54f2100a100a714d52f53",
     ".rtree/OVERVIEW.md": "380225aca6f5447f583bace352f3babcfde573edbbb9829700411d2d091e72ea",
-    ".rtree/STATE.md": "5c22fe41e7321262483f01f58d2180420fd899bd7cc07e05bb4c27b3ed30db61",
-    "AGENTS.md": "a2f90af82d14753af482994ce9397215e0f2ad961681d786f626e38a93edb314",
+    ".rtree/STATE.md": "0136fb73a563c2dab4d7a3638d12f439939052c68223ad5d206edfd20407910f",
+    "AGENTS.md": "a0b56651f36af99f0be029d873943d9e068d34e1286a33515b958c8295d9f99c",
     "README.md": "d461732de69da0be82ed0c1dfb6e0ca4f1e34fbcf05cd51ccce3595e87e5a873"
   },
   "workspace_hygiene": {

@@ -24,7 +24,7 @@
 - `rtree-workflow` 为全量研发主线，跟踪项目本体、根 `AGENTS.md` 与 `.rtree/`；新建项目不建本地 `main`，接管项目保留原 `main`。`repo-publish` 为纯净对外发布分支，映射远端 `main`。
 - `feat/*`、`fix/*`、`refactor/*` 从 `rtree-workflow` 切出，只维护各自的 `.rtree/.state-files/<stage>/<feat>.md`，不改总索引 `STATE.md`；验收合回后由 `rtree_archive_branch` 打 `archive/<branch>` 并归档。未合入即放弃的分支用 `rtree_abandon_branch` 保留为 `refs/tags/archive/abandoned/<branch>/<完整tip_oid>` 附注 Tag 后再删除，两种归档互不替代。
 - 严禁将 `rtree-workflow` 直接合并到 `repo-publish` 或对外 `main`。用 `rtree_publish` 过滤发布，成对打 `vX.Y.Z` 与 `release-base/vX.Y.Z`；`hotfix/*` 从对应发布基线切出，流程见 `rtree-init` Skill。
-- 禁止对外执行 `git push --tags`，只显式推送 `repo-publish:main` 和对应版本 Tag。`archive/*` 与 `release-base/*` 不得改名发往客户，历史基线不豁免归档拦截；只有精确命中私有备份白名单且满足既有备份目标约束才可传输。启用 `pre-merge-commit` 与 `pre-push`；本地钩子非权限边界，客户远端须启用分支和 Tag 保护。
+- 禁止对外执行 `git push --tags`，只显式推送 `repo-publish:main` 和对应版本 Tag。`archive/*` 与 `release-base/*` 不得改名发往客户，历史基线不豁免归档拦截；只有精确命中私有备份白名单且满足既有备份目标约束才可传输。启用 `pre-merge-commit` 与 `pre-push`；本地钩子非权限边界，客户远端须启用分支保护和 Tag 保护。
 - 每次发布前用 `rtree_publish(dry_run=true)` 核对完整树路径清单、违规、文件数与增删改，取得审批后才正式发布。
 - 诊断、沙箱、缓存只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，结束时清理。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等混淆目录和未登记运行态残留均为 error。
 

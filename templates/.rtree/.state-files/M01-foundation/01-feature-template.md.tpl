@@ -46,4 +46,4 @@
 - **归档引用：** `refs/tags/archive/abandoned/<branch>/<完整tip_oid>`（未执行时写「拟归档引用」，内容取自 `rtree_abandon_branch` 的只读预览）
 - **替代依据：** `ADR-xxxx`（可选；方向被替代时填写并链接对应 ADR）
 
-完成或取消后，在阶段 Commit 前同步 [STATE.md](../../STATE.md)。
+完成或取消后，在阶段 Commit 前同步本功能详档。特性分支并行期只更新各自详档，合回 `rtree-workflow` 后统一同步总索引 [STATE.md](../../STATE.md)。

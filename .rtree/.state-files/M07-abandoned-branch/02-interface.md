@@ -1,6 +1,6 @@
 # 02-interface · 废弃归档接口与校验
 
-**状态：** `[x]` 接口叶实现与定向验收已完成；核心集成待统一合回。\
+**状态：** `[x]` 接口已合回，合回前跳过的 3 项均通过 [工程终验](<05-verification.md>)。\
 **基线：** `f00c8e6f`。\
 **契约：** [00-contract](<00-contract.md>) 与 [ADR-0009](<../../.decisions-files/0009-abandoned-branch-archive.md>)。
 
@@ -27,9 +27,9 @@ OK (skipped=3)
 - `git diff --check` 通过（Git 仅提示既有 CRLF 后续会归一为 LF）。新增测试按 PEP 8 行宽整理。临时仓库均由 Python `tempfile.TemporaryDirectory` 取得 Windows 原生绝对路径。
 - 当前 runtime Python 不含 pytest，首次尝试报告 `No module named pytest`，因此使用标准库 unittest 执行现有测试类；未安装依赖或扩大测试范围。
 
-## 待统一集成与基线限制
+## 独立工作树验证时的限制
 
-- 三项待合回测试：延迟导入核心后的参数/异常适配、真实预览令牌门禁与正式废弃事务、依赖 Git inspect 的原 apply/upgrade 接口集成。已保留真实集成测试及明确 skip 原因；没有创建假核心模块，也没有 mock 核心事务成功。
-- 核心叶已确认预览回执顶层令牌名为 `confirm_token`（附注 JSON 才使用 `plan_fingerprint`）；待合回真实测试按此前者取值。inventory 契约为 records/errors/warnings/info，当前无未解决的公共契约分歧。
+- 独立工作树暂未执行三项测试，覆盖延迟导入核心后的参数和异常适配、真实预览令牌门禁及正式废弃事务、原有 apply/upgrade 本地排除规则。三项均已在合回后的全量回归中通过，见 [工程终验](<05-verification.md>)。
+- 预览回执的顶层令牌名为 `confirm_token`，附注 JSON 使用 `plan_fingerprint`。归档清单的契约为 `records`、`errors`、`warnings`、`info`。
 - 启动与收尾工作流校验均仅报告 `缺少受管资产：.rtree/.scratch/.gitignore`。该基线缺失不在本叶写入范围，由合回验收节点处理。收尾 `rtree_sync_check` 为 `ok=true`、无 errors/warnings，仅给出特性分支合回后同步总索引的一条 low 提醒。
 - 未修改核心新模块、Git 操作、门禁、模板或全局索引；未 push、合回、发布或升级。
