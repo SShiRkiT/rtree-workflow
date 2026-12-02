@@ -5,7 +5,7 @@
 ## 核心特性
 
 1. **v2 双常驻分支与纯净发布**：以 `rtree-workflow` 作为全量研发主线（跟踪项目本体、根 `AGENTS.md` 与 `.rtree/`），以 `repo-publish` 作为面向 B/C 端的纯净发布分支（映射远端 `main`）。通过 `rtree_publish` 免切分支从研发提交或授权热修源过滤生成纯净发布树与纯净提交历史（禁止直接合入研发历史），并成对打 `vX.Y.Z` 与 `release-base/vX.Y.Z` 保留完整追溯链。
-2. **双钩子防误推防线**：启用 `pre-merge-commit` 阻止研发历史直接合入 `repo-publish`；启用 `pre-push` 校验待推送分支、所有轻量与附注 Tag 解引用提交及引入历史，拦截向 `main`/`master`/`release*` 或对外/客户远端推送含工作流元数据的提交与时间线 Tag。本地钩子不替代远端分支保护。
+2. **双钩子防误推防线**：启用 `pre-merge-commit` 阻止研发历史直接合入 `repo-publish`；启用 `pre-push` 校验待推送分支、所有轻量与附注 Tag 解引用提交及引入历史，拦截向 `main`/`master`/`release*` 或对外/客户远端推送含工作流元数据的提交与时间线 Tag，并识别 `archive/*`、`release-base/*` 的来源与目标引用名及附注归档对象身份。私有白名单与既有备份目标须同时命中才放行；本地钩子不替代远端分支与 Tag 保护。
 3. **非公开资产与运行态收口**。内部调研、内部维护说明、内部 Issue 等非公开资产必须且只能放 [.rtree/.scratch/](<.rtree/.scratch/>)。正式状态和 ADR 等仍走各自规范路径。
 4. **渐进式上下文加载**：从 [AGENTS.md](<AGENTS.md>)（母库上限 85 行）进入 [STATE.md](<.rtree/STATE.md>)（90 行）或 [DECISION.md](<.rtree/DECISION.md>)（100 行），再按需查 [.state-files/](<.rtree/.state-files/>) 和 [.decisions-files/](<.rtree/.decisions-files/>)。
 
@@ -55,14 +55,39 @@
 | `upgrade` | `rtree_upgrade` | 预览或升级受管钩子、清单与模板资产，可选迁移根入口。 |
 | `snapshot` | `rtree_snapshot` | 兼容入口：免切分支或按当前研发分支提交元数据快照（不作发布用途）。 |
 | `publish` | `rtree_publish` | 免切分支从研发主线或授权热修源生成 `repo-publish` 纯净提交与成对版本 Tag。 |
-| `archive-branch` | `rtree_archive_branch` | 经人工确认后，在合回提交打 `archive/<branch>` Tag 并原子删除本地短期分支。 |
+| `archive-branch` | `rtree_archive_branch` | 经人工确认后，在合回提交打 `archive/<branch>` Tag 并原子删除已合回的本地短期分支。 |
+| `abandon-branch` | `rtree_abandon_branch` | 经预览与人工确认后，为未合入的废弃分支创建 `refs/tags/archive/abandoned/<branch>/<完整tip_oid>` 附注 Tag 并原子删除该分支。 |
+| `sync-check` | `rtree_sync_check` | 只读诊断工作区变更与 `.rtree/` 文档同步情况，不做修复。 |
 | `mcp` | — | 启动只使用标准输入输出的本地 MCP 服务。 |
+
+MCP 服务共 10 个工具：`rtree_inspect`、`rtree_plan`、`rtree_apply`、`rtree_validate`、`rtree_upgrade`、`rtree_snapshot`、`rtree_publish`、`rtree_archive_branch`、`rtree_abandon_branch`、`rtree_sync_check`。
+
+`rtree_archive_branch(path, branch, merge_commit, confirmed=False)` 只用于已合回分支，签名与两段祖先强校验保持不变。`rtree_abandon_branch(path, branch, reason, confirmed=False, superseded_by=None, confirm_token=None)` 只用于未合入即放弃的短期分支（首版限 `feat/*`、`fix/*`、`refactor/*`），没有 `dry_run` 参数：默认调用即只读预览，正式执行必须传 `confirmed=true` 与预览返回的 `confirm_token`。
+
+```sh
+# 已合回分支：在合回提交上打 archive/<branch>
+rtree-workflow archive-branch <path> --branch feat/login --merge-commit <合回提交> --confirmed
+
+# 未合并废弃分支：先预览，取得令牌与拟归档引用后再执行
+rtree-workflow abandon-branch <path> --branch feat/legacy --reason "方案被 ADR-0012 取代"
+rtree-workflow abandon-branch <path> --branch feat/legacy --reason "方案被 ADR-0012 取代" \
+  --superseded-by ADR-0012 --confirmed --confirm-token <预览返回的令牌>
+```
+
+两种归档互不替代，也不得混用：
+
+| 场景 | 工具 | 引用 | 目标 | 前提 |
+| --- | --- | --- | --- | --- |
+| 已合回并验收 | `rtree_archive_branch` | `refs/tags/archive/<branch>` | 合回提交 `merge_commit` | 分支尖端已包含在合回提交与研发历史中。 |
+| 未合入即放弃 | `rtree_abandon_branch` | `refs/tags/archive/abandoned/<branch>/<完整tip_oid>` | 废弃分支尖端 | 取消原因已提交到研发主线，且分支存在未合入提交。 |
+
+废弃归档使用附注 Tag，正文记录 `kind=rtree.branch-archive`、`schema_version=1`、`status=abandoned`、分支、尖端与共同祖先 OID、研发尖端、原因、替代依据、创建时间和计划指纹。执行时先造出并校验 Tag 对象，再在单个 Git 引用事务中验证研发尖端、创建归档引用并删除预期分支；失败保留分支，不做裸 `git branch -D`。事务只保证引用更新原子，不含外部 Git 工作树切换。归档不自动推送；`archive/*`、`archive/abandoned/*` 与 `release-base/*` 不得改名发往客户，历史基线对归档拦截没有豁免。取消文档必须先提交到研发主线；恢复历史时先确认新方向并登记 ADR，再从归档尖端建立新的短期分支，不改动旧归档。
 
 ## 快速开始
 
-1. 本地安装：`python -m pip install -e .`，或参考 [MCP 配置示例](<mcp-config.example.json>) 与 [rtree-init Skill](<skills/rtree-init/SKILL.md>) 接入客户端。
+1. 本地安装：`python -m pip install -e .`，或参考 [MCP 配置示例](<mcp-config.example.json>) 与 [rtree-init Skill](<skills/rtree-init/SKILL.md>) 接入客户端。安装本版本源码不会同步其他仍在运行的客户端进程；请按客户端重启 MCP 服务后再使用新工具。
 2. 对目标项目执行 `rtree-workflow inspect <path>` → `plan <path>` → `apply <path> --confirmed --expected-fingerprint <fp>` → `validate <path>`，完成 v2 双常驻分支初始化或既有仓库接管（模板见 [templates/](<templates/>)）。
-3. 日常研发在从 `rtree-workflow` 切出的短期分支推进，合回确认后用 `archive-branch` 归档；对外交付使用 `publish` 生成纯净发布提交，禁止直接向客户远端执行 `git push --tags`。
+3. 日常研发在从 `rtree-workflow` 切出的短期分支推进，合回确认后用 `archive-branch` 归档；未合入即放弃的分支用 `abandon-branch` 先预览、再带令牌确认归档；对外交付使用 `publish` 生成纯净发布提交，禁止直接向客户远端执行 `git push --tags`。
 
 ## 已接管项目升级与发布预演
 
@@ -75,7 +100,7 @@
 5. 再调 `rtree_validate(path)`，通过后将核准的项目变更提交到研发来源。每次发布前调 `rtree_publish(path, dry_run=true)`，按实际发版需要传入现有的 `source`、`version` 或上游参数。核对来源提交、完整发布树路径清单、违规、文件数、增删改、父提交以及拟发布 Tag。审阅允许路径内的正文，路径策略无法判定任意文本是否私密。
 6. 依据当次预演取得正式发布审批后，以相同参数改用 `dry_run=false`。输入、来源或发布基线变化时重新预演与审批。显式推送对外分支和经批准的版本 Tag。
 
-本地钩子用于防误操作。公开远端启用分支和 Tag 保护，使用 PR 之外的可信策略和固定版本审计器，将结果设为 required checks。配置示例见 `examples/ci/`。
+本地钩子用于防误操作。公开远端启用分支和 Tag 保护，使用 PR 之外的可信策略和固定版本审计器，将结果设为 required checks。CI 会把实际事件引用名传入 `--ref-name`，并继续使用外置受信策略与固定审计器；推送完成后 CI 只能发现违规，真正阻止接收的是远端分支与 Tag 保护。配置示例见 `examples/ci/`。
 
 若 `main` 或版本 Tag 已误发，暂停推进公开引用，记录受影响的提交，由有权限的维护者决定回滚、下架或撤销凭据。删除路径或回滚只清理当前树，删除 Tag 只移除引用，历史对象和已传播副本仍可能存在。涉及历史的处置须单独批准，禁止擅自改写历史或强推。
 

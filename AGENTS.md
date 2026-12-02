@@ -17,7 +17,7 @@
 ## 二、Git 分支与纯净发布
 
 - `rtree-workflow` 是全量研发与私有备份主线；`repo-publish` 不含根 `AGENTS.md` 和 `.rtree/`，映射对外 `main`。
-- `feat/*`、`fix/*`、`refactor/*` 从 `rtree-workflow` 切出；合回并验收后由 `rtree_archive_branch` 归档。
+- `feat/*`、`fix/*`、`refactor/*` 从 `rtree-workflow` 切出；合回并验收后由 `rtree_archive_branch` 归档，未合入即放弃的分支由 `rtree_abandon_branch` 保留为 `archive/abandoned/*` 附注 Tag 后再删除。两种归档互不替代，取消原因须先提交到研发主线。
 - 严禁将研发历史直接合入发布线，不得对客户远端执行 `git push --tags`。详见 [rtree-init Skill](<skills/rtree-init/SKILL.md>)。
 - 每次发布前用 `rtree_publish(dry_run=true)` 核对完整树路径清单、违规、文件数与增删改，取得审批后才正式发布。
 - 诊断、沙箱、缓存只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，结束时清理。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等混淆目录和未登记运行态残留均为 error。
@@ -33,4 +33,4 @@
 
 ## 四、持续同步与提交门禁（Definition of Done）
 
-详则见 `rtree-workflow` Skill；提交前运行 `rtree_sync_check` 或 `rtree_validate` 核对 `.rtree/` 同步情况。
+详则见 `rtree-workflow` Skill；提交前运行 `rtree_sync_check` 或 `rtree_validate` 核对 `.rtree/` 同步情况。功能取消时按 Skill 写 `[-]` 状态与取消详档字段，先提交取消记录再执行分支归档。
