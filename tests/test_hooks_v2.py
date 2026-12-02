@@ -267,11 +267,115 @@ class HookV2Tests(unittest.TestCase):
         ):
             with self.subTest(tag=tag):
                 self.git("tag", *options, tag, "rtree-workflow")
-                stderr = self.assert_push_rejected(public, "public", "--tags")
+                stderr = self.assert_push_rejected(
+                    public, "public", "--tags",
+                    reason="内部归档或发布基线引用",
+                )
                 hint = "禁止对外部远端使用 git push --tags"
                 self.assertIn(hint, stderr)
                 self.assertIn("repo-publish:main", stderr)
                 self.git("tag", "-d", tag)
+
+    def test_push_rejects_internal_ref_names_even_on_clean_commits(self) -> None:
+        public = self.add_remote("public")
+        for name in ("archive/merged", "release-base/v1"):
+            self.git("tag", name, "main")
+            for refspec, reason in (
+                (f"refs/tags/{name}:refs/tags/renamed", "来源引用"),
+                (f"main:refs/tags/{name}", "目标引用"),
+            ):
+                with self.subTest(refspec=refspec):
+                    stderr = self.assert_push_rejected(
+                        public, "public", refspec, reason=reason,
+                    )
+                    self.assertIn("内部归档或发布基线引用", stderr)
+                    self.assertNotIn("路径违反", stderr)
+        self.git("update-ref", "refs/archive/legacy", "main")
+        self.assert_push_rejected(
+            public, "public", "refs/archive/legacy:refs/tags/legacy",
+            reason="来源引用",
+        )
+        # Sharing a commit with a legacy archive does not taint ordinary tags.
+        self.git("tag", "v1.0.0", "main")
+        self.git("push", "public", "refs/tags/v1.0.0")
+        self.assert_remote_ref(public, "refs/tags/v1.0.0", "v1.0.0")
+
+    def test_push_rejects_archive_marker_alias_raw_and_nested(self) -> None:
+        public = self.add_remote("public")
+        marker = json.dumps({
+            "kind": "rtree.branch-archive", "schema_version": 1,
+            "status": "abandoned",
+        })
+        self.git("tag", "-am", marker, "archive/abandoned/feat/x", "main")
+        oid = self.git("rev-parse", "archive/abandoned/feat/x").stdout.strip()
+        self.git("update-ref", "refs/tags/v-alias", oid)
+        self.git("tag", "-am", "wrapper", "v-nested", oid)
+        self.git("tag", "-d", "archive/abandoned/feat/x")
+        for refspec in (
+            "refs/tags/v-alias", "refs/tags/v-nested",
+            f"{oid}:refs/tags/v-raw",
+        ):
+            with self.subTest(refspec=refspec):
+                self.assert_push_rejected(
+                    public, "public", refspec, reason="废弃归档附注对象",
+                )
+
+    def test_push_private_archive_requires_exact_remote_and_backup_target(
+        self,
+    ) -> None:
+        private = self.add_remote("private")
+        self.git("config", "--add", PRIVATE_REMOTE_KEY, "private-suffix")
+        marker = json.dumps({
+            "kind": "rtree.branch-archive", "schema_version": 1,
+            "status": "abandoned",
+        })
+        self.git("tag", "-am", marker, "archive/abandoned/feat/x", "main")
+        source = "refs/tags/archive/abandoned/feat/x"
+        self.assert_push_rejected(
+            private, "private", source, reason="内部归档或发布基线引用",
+        )
+        self.git("config", "--add", PRIVATE_REMOTE_KEY, private.as_posix())
+        self.git("push", "private", source)
+        self.assert_remote_ref(private, source, source)
+        for destination in ("refs/tags/v1", "refs/heads/main", "refs/archive/x"):
+            with self.subTest(destination=destination):
+                self.assert_push_rejected(
+                    private, "private", f"{source}:{destination}",
+                    reason="内部归档或发布基线引用",
+                )
+        oid = self.git("rev-parse", source).stdout.strip()
+        self.assert_push_rejected(
+            private, "private", f"{oid}:refs/tags/v-raw",
+            reason="废弃归档附注对象",
+        )
+
+    def test_push_history_baseline_does_not_exempt_archive_identity(self) -> None:
+        public = self.add_remote("public")
+        self.git("switch", "rtree-workflow")
+        self.commit_policy(history_baseline=self.base)
+        self.git("switch", "main")
+        self.git("tag", "archive/merged", "main")
+        marker = json.dumps({
+            "kind": "rtree.branch-archive", "schema_version": 1,
+            "status": "abandoned",
+        })
+        self.git("tag", "-am", marker, "v-alias", "main")
+        for refspec, reason in (
+            ("refs/tags/archive/merged:refs/tags/renamed", "来源引用"),
+            ("main:refs/tags/release-base/v1", "目标引用"),
+            ("refs/tags/v-alias", "废弃归档附注对象"),
+        ):
+            with self.subTest(refspec=refspec):
+                self.assert_push_rejected(public, "public", refspec, reason=reason)
+
+    def test_push_allows_internal_ref_deletion(self) -> None:
+        public = self.add_remote("public")
+        refs = ("refs/tags/archive/old", "refs/tags/release-base/old")
+        for ref in refs:
+            self.git("update-ref", ref, "main")
+        self.git("push", "--no-verify", "public", *refs)
+        self.git("push", "public", *(f":{ref}" for ref in refs))
+        self.assertEqual(self.remote_refs(public), "")
 
     def test_push_public_rejects_metadata_in_removed_ancestor(self) -> None:
         public = self.add_remote("public")

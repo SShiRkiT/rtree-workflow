@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, cast
 
 WORKFLOW_BRANCH = "rtree-workflow"
 WORKFLOW_REF = f"refs/heads/{WORKFLOW_BRANCH}"
@@ -72,6 +72,14 @@ class _ManifestGitFields(TypedDict, total=False):
     publish_branch: str | None
 
 
+class PublishPolicyData(TypedDict, total=False):
+    """Serialized publication fields, allowing legacy manifests without policy."""
+
+    deny_paths: list[str]
+    allow_paths: list[str]
+    history_baseline: str
+
+
 class ManifestData(_ManifestGitFields):
     """Serialized manifest fields, including legacy dictionaries."""
 
@@ -81,7 +89,7 @@ class ManifestData(_ManifestGitFields):
     migrated_rules: list[Migration]
     managed_agents: bool
     templates_sha256: dict[str, str]
-    publish_policy: dict[str, object]
+    publish_policy: PublishPolicyData
     workspace_hygiene: dict[str, object]
 
 
@@ -97,7 +105,7 @@ class Manifest:
     templates_sha256: dict[str, str]
     git_model: str = GIT_MODEL_V2
     publish_branch: str = PUBLISH_BRANCH
-    publish_policy: dict[str, object] = field(default_factory=dict)
+    publish_policy: PublishPolicyData = field(default_factory=dict)
     workspace_hygiene: dict[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> ManifestData:
@@ -131,7 +139,7 @@ class Manifest:
             templates_sha256=data["templates_sha256"].copy(),
             git_model=git_model,
             publish_branch=data.get("publish_branch", default_publish) or "",
-            publish_policy=dict(data.get("publish_policy", {})),
+            publish_policy=cast(PublishPolicyData, dict(data.get("publish_policy", {}))),
             workspace_hygiene=dict(data.get("workspace_hygiene", {})),
         )
 

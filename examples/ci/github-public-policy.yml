@@ -44,12 +44,15 @@ jobs:
           audit_repo=$(mktemp -d "$RUNNER_TEMP/rtree-audit.XXXXXX")
           git init --bare --template= "$audit_repo"
           remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          event_after="$AFTER"
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
             git check-ref-format "$GITHUB_REF"
             git -C "$audit_repo" fetch --no-tags "$remote" "$GITHUB_REF:refs/rtree-audit/candidate"
             tag_oid=$(git -C "$audit_repo" rev-parse refs/rtree-audit/candidate)
-            tag_tip=$(git -C "$audit_repo" rev-parse 'refs/rtree-audit/candidate^{commit}')
-            [[ "$AFTER" == "$tag_oid" || "$AFTER" == "$tag_tip" ]]
+            if [[ "$event_after" != "$tag_oid" ]]; then
+              printf '%s\n' 'Tag event after must match the fetched raw tag object; refusing ambiguous or changed tag identity.' >&2
+              exit 1
+            fi
             AFTER="$tag_oid"
           else
             git -C "$audit_repo" fetch --no-tags "$remote" "$AFTER"
@@ -63,4 +66,4 @@ jobs:
           import sys
           sys.path.insert(0, sys.argv.pop(1))
           runpy.run_module("rtree_workflow.policy_gate", run_name="__main__", alter_sys=True)
-          ' "$GITHUB_WORKSPACE/trusted-rtree/src" ci --repo "$audit_repo" --before "$BEFORE" --after "$AFTER"
+          ' "$GITHUB_WORKSPACE/trusted-rtree/src" ci --repo "$audit_repo" --before "$BEFORE" --after "$AFTER" --ref-name "$GITHUB_REF"

@@ -17,6 +17,7 @@ from ._files import (
     sha256,
     write_bytes,
 )
+from .history_policy import checked_history_baseline
 from .models import (
     ARCHIVE_TAG_PREFIX,
     GIT_MODEL_V2,
@@ -632,9 +633,82 @@ def _git_with_index(
     return _checked(result)
 
 
+def _is_abandoned_archive_ref(ref: str) -> bool:
+    """Recognize the complete reserved path for a new abandoned archive."""
+    return re.fullmatch(
+        r"refs/tags/archive/abandoned/(?:feat|fix|refactor)/"
+        r"[^/]+(?:/[^/]+)*/(?:[0-9a-f]{40}|[0-9a-f]{64})",
+        ref,
+    ) is not None
+
+
+def _tag_chain_has_archive_marker(root: Path, oid: str) -> bool:
+    """Find an archive kind marker in a tag chain without trusting its schema."""
+    seen: set[str] = set()
+    while _text(root, "cat-file", "-t", oid) == "tag":
+        if oid in seen:
+            raise WorkflowError("附注 Tag 链存在循环，无法审查发布来源。")
+        seen.add(oid)
+        headers, separator, message = git(root, "cat-file", "tag", oid).partition(
+            b"\n\n"
+        )
+        if not separator:
+            raise WorkflowError("附注 Tag 对象不完整，无法审查发布来源。")
+        try:
+            marker, _ = json.JSONDecoder().raw_decode(
+                message.decode("utf-8", errors="replace").lstrip()
+            )
+        except (ValueError, RecursionError):
+            # A damaged JSON document must not erase an explicit archive identity.
+            if re.search(rb'"kind"\s*:\s*"rtree\.branch-archive"', message):
+                return True
+            marker = None
+        if (
+            isinstance(marker, dict)
+            and marker.get("kind") == "rtree.branch-archive"
+        ):
+            return True
+        target = headers.split(b"\n", 1)[0].removeprefix(b"object ")
+        if re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", target) is None:
+            raise WorkflowError("附注 Tag 目标无效，无法审查发布来源。")
+        oid = target.decode("ascii")
+    return False
+
+
+def _reject_abandoned_publish_input(root: Path, revision: str, label: str) -> None:
+    """Reject archive provenance before peeling a publication input to a commit."""
+    # Also inspect the original tag when callers explicitly request ^{commit}.
+    anchor = re.split(r"[\^~:]", revision, maxsplit=1)[0]
+    prefixes = (
+        f"refs/tags/{ARCHIVE_TAG_PREFIX}abandoned/",
+        f"{ARCHIVE_TAG_PREFIX}abandoned/",
+        "refs/archive/abandoned/",
+    )
+    if anchor.startswith(prefixes):
+        raise WorkflowError(f"{label}为废弃归档引用，禁止用于发布：{revision}")
+    symbolic = git_result(
+        root, "rev-parse", "--quiet", "--verify", "--symbolic-full-name",
+        "--end-of-options", anchor,
+    )
+    if symbolic.returncode not in (0, 1):
+        _checked(symbolic)
+    if symbolic.stdout.decode("utf-8").strip().startswith(prefixes):
+        raise WorkflowError(f"{label}为废弃归档引用，禁止用于发布：{revision}")
+    original = git_result(
+        root, "rev-parse", "--quiet", "--verify", "--end-of-options",
+        f"{anchor}^{{object}}",
+    )
+    if original.returncode == 1:
+        return
+    oid = _checked(original).decode("ascii").strip()
+    if _tag_chain_has_archive_marker(root, oid):
+        raise WorkflowError(f"{label}含废弃归档附注对象，禁止用于发布。")
+
+
 def _source_commit(root: Path, source: str | None, workflow: str) -> str:
     if source is None:
         return workflow
+    _reject_abandoned_publish_input(root, source, "发布来源")
     resolved = _resolve_commit(root, source)
     if resolved is None:
         raise WorkflowError(f"无法解析发布来源：{source}")
@@ -685,19 +759,87 @@ def tree_entries(root: Path, oid: str) -> dict[str, tuple[str, str, str]]:
     return result
 
 
+def _is_ancestor(root: Path, ancestor: str, tip: str) -> bool:
+    result = git_result(root, "merge-base", "--is-ancestor", ancestor, tip)
+    if result.returncode == 1:
+        return False
+    _checked(result)
+    return True
+
+
+def public_tip(root: Path) -> str | None:
+    """Resolve the direct local publication ref."""
+    return _direct_branch_commit(root, PUBLISH_REF)
+
+
+def public_history_baseline(
+    root: Path, manifest: dict, tip: str | None,
+) -> str | None:
+    """Verify the cutoff against the original Git object graph."""
+    if tip is not None:
+        _require_complete_history(root)
+    return checked_history_baseline(
+        manifest,
+        tip,
+        object_type=lambda oid: _text(root, "cat-file", "-t", oid),
+        is_ancestor=lambda ancestor, descendant: _is_ancestor(
+            root, ancestor, descendant,
+        ),
+    )
+
+
+def audit_tree(
+    root: Path, manifest: dict, oid: str, *, historical_exemption: bool = False,
+    project_tree: bool = False,
+) -> list[dict]:
+    """Audit every leaf and detect forbidden empty root trees."""
+    entries = tree_entries(root, oid)
+    paths = set(projected_paths(entries) if project_tree else entries)
+    forbidden = manifest["workspace_hygiene"]["forbidden_root_entries"]
+    if forbidden:
+        occupied = {path.split("/", 1)[0] for path in paths}
+        root_entries = git(
+            root, "ls-tree", "-z", "--name-only", oid, "--",
+        ).split(b"\0")
+        top = {name.decode("utf-8") for name in root_entries if name}
+        paths.update((top & set(forbidden)) - occupied)
+        if project_tree:
+            paths = set(projected_paths(paths))
+    violations = audit_paths(
+        manifest, sorted(paths), historical_exemption=historical_exemption,
+    )
+    if not project_tree:
+        violations.extend(metadata_violations(_metadata_in_tree(root, oid)))
+    return violations
+
+
 def audit_history(root: Path, manifest: dict, oid: str) -> list[dict]:
-    """Report each distinct policy or metadata violation in public ancestry."""
-    _require_complete_history(root)
-    trees = _text(
-        root, "rev-list", "--format=%T", "--no-commit-header",
-        "--end-of-options", oid, "--",
-    ).splitlines()
-    paths = set()
-    metadata = set()
-    for tree in dict.fromkeys(trees):
-        paths.update(tree_entries(root, tree))
-        metadata.update(_metadata_in_tree(root, tree))
-    return [*audit_paths(manifest, sorted(paths)), *metadata_violations(metadata)]
+    """Audit the full public DAG on both sides of its verified cutoff."""
+    baseline = public_history_baseline(root, manifest, oid)
+    ranges = [(False, [oid])]
+    if baseline is not None:
+        ranges = [(True, [baseline]), (False, [oid, f"^{baseline}"])]
+    return _audit_history_ranges(root, manifest, ranges)
+
+
+def _audit_history_ranges(
+    root: Path, manifest: dict, ranges: Iterable[tuple[bool, list[str]]],
+) -> list[dict]:
+    """Audit caller-selected ranges with independent tree deduplication."""
+    violations: list[dict] = []
+    for historical_exemption, revisions in ranges:
+        trees = _text(
+            root, "rev-list", "--format=%T", "--no-commit-header",
+            "--end-of-options", *revisions, "--",
+        ).splitlines()
+        # Recheck trees shared by both ranges under the rules for each range.
+        for tree in dict.fromkeys(trees):
+            for item in audit_tree(
+                root, manifest, tree, historical_exemption=historical_exemption,
+            ):
+                if item not in violations:
+                    violations.append(item)
+    return violations
 
 
 def metadata_violations(paths: Iterable[str]) -> list[dict]:
@@ -729,16 +871,25 @@ def decode_manifest(data: bytes) -> dict:
     return manifest
 
 
+def committed_manifest(root: Path, commit: str) -> dict | None:
+    """Read the manifest of one exact commit, preserving missing versus invalid."""
+    record = git(root, "ls-tree", "-z", commit, "--", MANIFEST_PATH)
+    if not record:
+        return None
+    if not record.startswith((b"100644 blob ", b"100755 blob ")):
+        raise WorkflowError(f"已提交的清单不是普通文件：{MANIFEST_PATH}")
+    oid = record.split(b"\t", 1)[0].decode("ascii").split()[2]
+    return decode_manifest(git(root, "cat-file", "blob", oid))
+
+
 def publish_manifest(root: Path, workflow_oid: str) -> dict:
     """Load the trusted policy from the pinned development tip."""
-    record = git(root, "ls-tree", "-z", workflow_oid, "--", MANIFEST_PATH)
-    if not record.startswith((b"100644 blob ", b"100755 blob ")):
-        raise WorkflowError(
-            f"研发主线缺少已提交的普通文件 {MANIFEST_PATH}，请运行 rtree_upgrade 并提交。"
-        )
-    oid = record.split(b"\t", 1)[0].decode("ascii").split()[2]
     try:
-        manifest = decode_manifest(git(root, "cat-file", "blob", oid))
+        manifest = committed_manifest(root, workflow_oid)
+        if manifest is None:
+            raise WorkflowError(
+                f"研发主线缺少已提交的 {MANIFEST_PATH}，请运行 rtree_upgrade 并提交。"
+            )
         validate_manifest(manifest)
     except (ValueError, WorkflowError) as exc:
         raise WorkflowError(f"研发主线的发布策略无效：{exc}") from exc
@@ -784,18 +935,21 @@ def publish_clean_tree(
             raise WorkflowError(f"不支持的发布策略：{strategy}")
         assert_git_root(root)
         _worktree_check(root, PUBLISH_REF)
+        _require_complete_history(root)
         workflow_oid = _direct_branch_commit(root, WORKFLOW_REF)
         if workflow_oid is None:
             raise WorkflowError(f"缺少可信策略来源：{WORKFLOW_REF}")
         manifest = publish_manifest(root, workflow_oid)
         source_oid = _source_commit(root, source, workflow_oid)
-        previous = _direct_branch_commit(root, PUBLISH_REF)
+        previous = public_tip(root)
+        baseline = public_history_baseline(root, manifest, previous)
         if previous is None:
             raise WorkflowError(f"请先升级至 v2 并建立 {PUBLISH_BRANCH} 分支。")
         result["source_commit"] = source_oid
         result["previous_publish"] = previous
         tags = _version_tags(root, version) if version else []
         if upstream_commit is not None:
+            _reject_abandoned_publish_input(root, upstream_commit, "上游提交")
             upstream_oid = _resolve_commit(root, upstream_commit)
             if upstream_oid is None:
                 raise WorkflowError(f"无法解析上游提交：{upstream_commit}")
@@ -822,15 +976,23 @@ def publish_clean_tree(
         public = projected_paths(candidate)
         prior = tree_entries(root, previous)
         violations = [
-            {**item, "scope": "source"} for item in audit_paths(manifest, public)
+            {**item, "scope": "source"}
+            for item in audit_tree(root, manifest, source_oid, project_tree=True)
         ]
         violations.extend(
             {**item, "scope": "workspace_root"} for item in scan_root(root, manifest)
         )
         for parent in parents:
+            if baseline is not None and parent != previous:
+                # The fixed cutoff was verified against previous, not this fork.
+                history = _audit_history_ranges(root, manifest, [
+                    (True, [parent]), (False, [parent, f"^{baseline}"]),
+                ])
+            else:
+                history = audit_history(root, manifest, parent)
             violations.extend(
                 {**item, "scope": "public_history", "parent": parent}
-                for item in audit_history(root, manifest, parent)
+                for item in history
             )
         public_set = set(public)
         delta = {
@@ -848,6 +1010,8 @@ def publish_clean_tree(
             "diff": delta,
             "violations": violations,
         }
+        if baseline is not None:
+            result["audit"]["history_baseline"] = baseline
         if violations:
             details = "; ".join(
                 f"{item['scope']} {item['path']}: {item['reason']}"
@@ -940,6 +1104,8 @@ def archive_branch(
         ).returncode:
             raise WorkflowError("合并提交不在 rtree-workflow 历史上。")
         tag = f"refs/tags/{ARCHIVE_TAG_PREFIX}{branch}"
+        if _is_abandoned_archive_ref(tag):
+            raise WorkflowError("分支名会占用新版废弃归档保留路径，请重命名分支后再归档。")
         if _resolve_commit(root, tag) is not None:
             raise WorkflowError(f"归档 Tag 已存在：{ARCHIVE_TAG_PREFIX}{branch}")
         _ref_transaction(root, [

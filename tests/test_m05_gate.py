@@ -60,7 +60,7 @@ def manifest(**policy):
     return json.dumps(result)
 
 
-def check(repo, after, before=ZERO, policy=None):
+def check(repo, after, before=ZERO, policy=None, ref_name=None):
     env = dict(os.environ)
     if policy is not None:
         env[POLICY_ENV] = policy
@@ -73,6 +73,8 @@ def check(repo, after, before=ZERO, policy=None):
         str(TRUSTED_SRC), "ci", "--repo", str(repo), "--before", before,
         "--after", after,
     ]
+    if ref_name is not None:
+        command.extend(("--ref-name", ref_name))
     return subprocess.run(
         command, cwd=repo, env=env, check=False, capture_output=True,
         encoding="utf-8", errors="replace", timeout=20,

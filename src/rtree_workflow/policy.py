@@ -8,6 +8,7 @@ from __future__ import annotations
 import fnmatch
 import functools
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Iterable
 from .models import WorkflowError
 
 POLICY_TEMPLATE_VERSION = "2.1.0"
+_HISTORY_BASELINE_PATTERN = re.compile(r"[0-9a-fA-F]{40}")
 
 _DEFAULT_DENY_PATHS = ("docs/zh/**",)
 _HARD_FORBIDDEN_ROOT_ENTRIES = (
@@ -113,7 +115,9 @@ def validate_manifest(manifest: dict) -> None:
     publish_policy = manifest.get("publish_policy")
     if not isinstance(publish_policy, dict):
         _fail("策略清单缺少 publish_policy 节，请运行 rtree_upgrade。")
-    unknown_publish = set(publish_policy) - {"deny_paths", "allow_paths"}
+    unknown_publish = set(publish_policy) - {
+        "deny_paths", "allow_paths", "history_baseline"
+    }
     if unknown_publish:
         _fail(
             "publish_policy 含未知字段：" + ", ".join(sorted(unknown_publish))
@@ -128,6 +132,14 @@ def validate_manifest(manifest: dict) -> None:
         for index, value in enumerate(allow_paths_value):
             _validate_relative_pattern(
                 value, f"publish_policy.allow_paths[{index}]"
+            )
+    if "history_baseline" in publish_policy:
+        baseline = publish_policy["history_baseline"]
+        if not isinstance(baseline, str) or not _HISTORY_BASELINE_PATTERN.fullmatch(
+            baseline
+        ):
+            _fail(
+                "publish_policy.history_baseline 必须是恰好 40 位 ASCII 十六进制提交 OID。"
             )
 
     hygiene = manifest.get("workspace_hygiene")
@@ -188,8 +200,13 @@ def _path_root(path: str) -> str:
     return path.split("/", 1)[0]
 
 
-def audit_paths(manifest: dict, paths: Iterable[str]) -> list[dict]:
-    """审计公开仓库相对路径，逐条返回命中的策略规则。"""
+def audit_paths(
+    manifest: dict,
+    paths: Iterable[str],
+    *,
+    historical_exemption: bool = False,
+) -> list[dict]:
+    """审计公开路径，历史豁免只跳过项目发布规则。"""
     validate_manifest(manifest)
     publish_policy = manifest["publish_policy"]
     hygiene = manifest["workspace_hygiene"]
@@ -200,27 +217,28 @@ def audit_paths(manifest: dict, paths: Iterable[str]) -> list[dict]:
 
     for path_value in paths:
         path = _validate_relative_pattern(path_value, "公开路径")
-        denied = False
-        for rule in deny_paths:
-            if _match_glob(rule, path):
-                denied = True
+        if not historical_exemption:
+            denied = False
+            for rule in deny_paths:
+                if _match_glob(rule, path):
+                    denied = True
+                    violations.append(
+                        {
+                            "path": path,
+                            "rule": rule,
+                            "reason": f"路径命中发布禁止规则：{rule}",
+                        }
+                    )
+            if not denied and allow_paths is not None and not any(
+                _match_glob(rule, path) for rule in allow_paths
+            ):
                 violations.append(
                     {
                         "path": path,
-                        "rule": rule,
-                        "reason": f"路径命中发布禁止规则：{rule}",
+                        "rule": "allow_paths",
+                        "reason": "路径未命中任何 publish_policy.allow_paths 规则",
                     }
                 )
-        if not denied and allow_paths is not None and not any(
-            _match_glob(rule, path) for rule in allow_paths
-        ):
-            violations.append(
-                {
-                    "path": path,
-                    "rule": "allow_paths",
-                    "reason": "路径未命中任何 publish_policy.allow_paths 规则",
-                }
-            )
         root_entry = _path_root(path)
         if root_entry in forbidden:
             violations.append(
