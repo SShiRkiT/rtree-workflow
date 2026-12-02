@@ -1,6 +1,7 @@
-# 工作流暂存区：只保留空占位文件。
+# 工作流暂存区：保留空占位文件与受管忽略规则。
 .rtree/.scratch/*
 !.rtree/.scratch/.gitkeep
+!.rtree/.scratch/.gitignore
 
 # 系统和编辑器临时文件。
 .DS_Store
