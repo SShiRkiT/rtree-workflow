@@ -1,6 +1,6 @@
 # rtree-workflow 当前状态
 
-**当前焦点：** M08 累计复核已完成。见 [验收记录](<.state-files/M08-cumulative-review/06-final.md>)。
+**当前焦点：** 当前无进行中节点。
 
 **状态标记：** `[ ]` 待办，`[>]` 进行中，`[x]` 阶段已定稿或子项已交付（子项交付不等于阶段通过用户验收），`[-]` 已取消（可记录替代方案，不表示验收完成）。
 
@@ -33,9 +33,10 @@
 - `[x]` **M06：公开历史基线与存量项目修复发布**｜定向与全量验收通过｜[阶段详档](<.state-files/M06-history-baseline/_stage.md>)
 - `[x]` **M07：未合并废弃分支归档**｜四叶已合回，工程终验通过｜[阶段详档](<.state-files/M07-abandoned-branch/_stage.md>)
 - `[x]` **M08：M06 与 M07 累计复核**｜完整回归、安装验证与主线门禁通过｜[阶段详档](<.state-files/M08-cumulative-review/_stage.md>)
+- `[x]` **M09：STATE.md 当前研发焦点去冗余规则与温和提醒**｜Skill、模板、清单指纹与非破坏性提醒已完成｜[阶段详档](<.state-files/M09-state-focus-dedup/_stage.md>)
 
 ## 基线与下一步
 
 - **回退基线：** M02 基线 `08bdc0c`（`main` 空首提交）；M03 基线 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`；M04 回退至 `release-base/v2.0.0`。
-- **最近完成**　M08 完整回归 378 项通过，1 项平台跳过。换行修复另有 15 项定向通过，主线源码与安装包校验通过。[终验记录](<.state-files/M08-cumulative-review/06-final.md>)
+- **最近完成**　M09 落地 `STATE.md` 去冗余规范、模板注释与温和提醒并准备发布 `v2.3.1`，定向回归 107+60 项通过；此前 M08 完整回归 378 项通过并已发布 `v2.3.0`。见 [M09 阶段详档](<.state-files/M09-state-focus-dedup/_stage.md>)、[M08 终验记录](<.state-files/M08-cumulative-review/06-final.md>)。
 - **发版记录**　`v2.2.0` 纳入 M04 本地模型排除及 M05 发布策略。版本来源、纯净发布和远端核验以 [M05 验收记录](<.state-files/M05-publish-policy/_stage.md>) 及对应 Git 引用为准。
