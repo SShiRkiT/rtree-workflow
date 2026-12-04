@@ -843,6 +843,110 @@ def _cancelled_detail_warnings(
     return warnings
 
 
+_FOCUS_HEADING = re.compile(r"当前研发焦点|current\s+focus", re.I)
+_FOCUS_LEADING_MARKER = re.compile(r"^\s*[-*+]\s+`?\[([ >xX-])\]`?")
+_FOCUS_INLINE_TERMINAL = re.compile(
+    r"(?:^\s*\|\s*|[：:|｜]\s*)`?\[([xX-])\]`?(?=$|[\s：:|｜，。；])"
+)
+_FOCUS_ACTIVE_HINT = re.compile(
+    r"`?\[>\]`?|进行中|实施中|阻塞|blocked|in\s+progress", re.I,
+)
+_FOCUS_TERMINAL_TEXT = re.compile(
+    r"(?:[（(]\s*(?P<paren>已完成|已发版|已取消|已废弃|已归档"
+    r"|cancelled|canceled)(?:[，,;；\s][^）)]*)?[）)]"
+    r"|[：:|｜]\s*(?P<sep>已完成|已发版|已取消|已废弃|已归档)"
+    r"|^\s*[-*+]\s+(?P<lead>已完成|已发版|已取消)(?:[：:，。；\s]|$))",
+    re.I,
+)
+_FOCUS_STATE_LINK = re.compile(
+    r"\]\((?:<)?([^)>]*\.state-files/[^)>]+)(?:>)?\)"
+)
+
+
+def _resolve_state_detail(root: Path, target: str) -> tuple[str, Path]:
+    if target.startswith(".state-files/"):
+        normalized = ".rtree/" + target
+    elif not target.startswith(".rtree/"):
+        normalized = ".rtree/" + target.lstrip("./")
+    else:
+        normalized = target
+    return normalized, local_path(root, normalized)
+
+
+def _focus_warning(line: int, label: str) -> str:
+    return (
+        f"STATE.md:{line} 「当前研发焦点」仅保留进行中（[>]）或阻塞节点，"
+        f"建议将{label}条目移出至「阶段进度总览」与「最近更新」"
+    )
+
+
+def _state_focus_warnings(root: Path) -> list[str]:
+    """Gently warn when Current Focus still lists completed or cancelled items."""
+    state = local_path(root, ".rtree/STATE.md")
+    if not state.is_file():
+        return []
+    try:
+        text = state.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return []
+    warnings: list[str] = []
+    focus_level = 0
+    for number, line in _markdown._unfenced(_markdown._without_comments(text)):
+        heading = _markdown._HEADING.match(line)
+        if heading:
+            level = len(heading.group(1))
+            if focus_level and level <= focus_level:
+                focus_level = 0
+            if _FOCUS_HEADING.search(heading.group(2)):
+                focus_level = level
+            continue
+        if not focus_level or not line.strip():
+            continue
+        leading = _FOCUS_LEADING_MARKER.match(line)
+        if leading:
+            mark = _state_semantics(f"[{leading.group(1)}]")
+            if mark in ("completed", "cancelled"):
+                label = "已完成" if mark == "completed" else "已取消"
+                warnings.append(_focus_warning(number, label))
+            continue
+        if not _FOCUS_ACTIVE_HINT.search(line):
+            inline = _FOCUS_INLINE_TERMINAL.search(line)
+            if inline:
+                mark = _state_semantics(f"[{inline.group(1)}]")
+                label = "已完成" if mark == "completed" else "已取消"
+                warnings.append(_focus_warning(number, label))
+                continue
+            terminal = _FOCUS_TERMINAL_TEXT.search(line)
+            if terminal:
+                raw = (
+                    terminal.group("paren")
+                    or terminal.group("sep")
+                    or terminal.group("lead")
+                    or ""
+                ).lower()
+                if raw in ("已取消", "已废弃", "cancelled", "canceled"):
+                    label = "已取消"
+                elif raw == "已发版":
+                    label = "已发版"
+                else:
+                    label = "已完成"
+                warnings.append(_focus_warning(number, label))
+                continue
+        linked_states: list[str] = []
+        for target in _FOCUS_STATE_LINK.findall(line):
+            _, detail = _resolve_state_detail(root, target)
+            if detail.is_file():
+                actual, _ = _read_detail_state(detail)
+                if actual:
+                    linked_states.append(actual)
+        if "active" not in linked_states:
+            if "completed" in linked_states:
+                warnings.append(_focus_warning(number, "已完成"))
+            elif "cancelled" in linked_states:
+                warnings.append(_focus_warning(number, "已取消"))
+    return warnings
+
+
 def _state_cross_checks(root: Path) -> tuple[list[str], list[str]]:
     """Cross-check STATE markers against explicit detail-file metadata."""
     state = local_path(root, ".rtree/STATE.md")
@@ -867,12 +971,7 @@ def _state_cross_checks(root: Path) -> tuple[list[str], list[str]]:
         if not match:
             continue
         marker = _state_semantics(f"[{match.group(1)}]")
-        target = match.group(2)
-        if target.startswith(".state-files/"):
-            target = ".rtree/" + target
-        elif not target.startswith(".rtree/"):
-            target = ".rtree/" + target.lstrip("./")
-        detail = local_path(root, target)
+        target, detail = _resolve_state_detail(root, match.group(2))
         if not detail.is_file():
             errors.append(f"STATE.md:{number} 指向缺失详档：{target}")
             continue
@@ -1070,12 +1169,18 @@ def rtree_sync_check(path: str | Path) -> _Result:
                                 "reason": "顶层源码、模板或 Skill 拓扑变更，建议检查 OVERVIEW.md。",
                                 "triggers": sorted(structural), "priority": "low"})
         state_errors, state_warnings = _state_cross_checks(root)
+        focus_warnings = _state_focus_warnings(root)
         errors = [_policy_error(item) for item in violations] + state_errors
-        warnings.extend(state_warnings)
+        warnings.extend(state_warnings + focus_warnings)
         suggestions.extend(
             {"target": ".rtree/.state-files/", "reason": warning,
              "triggers": [], "priority": "medium"}
             for warning in state_warnings
+        )
+        suggestions.extend(
+            {"target": ".rtree/STATE.md", "reason": warning,
+             "triggers": [".rtree/STATE.md"], "priority": "low"}
+            for warning in focus_warnings
         )
         if policy_error:
             errors.insert(0, policy_error)
@@ -1188,9 +1293,10 @@ def rtree_validate(
         effective_model = model or GIT_MODEL_V2
         _check_documents(root, errors, metrics, git_model=effective_model)
         state_errors, state_warnings = _state_cross_checks(root)
+        focus_warnings = _state_focus_warnings(root)
         decision_errors, decision_warnings = _decision_cross_checks(root)
         errors.extend(state_errors + decision_errors)
-        warnings.extend(state_warnings + decision_warnings)
+        warnings.extend(state_warnings + focus_warnings + decision_warnings)
         facts = detect(root)
         hooks: dict[str, str] = {}
         if model == GIT_MODEL_V2:
