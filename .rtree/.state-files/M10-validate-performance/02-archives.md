@@ -1,6 +1,6 @@
 # M10-02：只读归档清单的轻量 legacy 批量化
 
-- 状态：`[x]` 子项已实施并通过定向自检，等待主代理审查合回（不代表阶段或用户验收）。
+- 状态：`[x]` 定向验收通过，已合回主线 `d16c77f`。
 - 分支：`dsh-wt/wt-5a2e27e8`；独立 worktree，不提交、不合并、不发版。
 - 根仓基线：`ef5c1f277efb51e859edf7a5c0229803e8d425ce`（`release: prepare v2.3.1 ...`）。
 - 范围：仅修改 [branch_archive.py](<../../../src/rtree_workflow/branch_archive.py>) 的只读 `inspect_archives` 及其私有辅助；新增 [test_archive_inventory_perf.py](<../../../tests/test_archive_inventory_perf.py>)；本详档。

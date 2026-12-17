@@ -1,6 +1,6 @@
 # M10-validate-performance / 01-history
 
-- 状态：`[x]` 本叶实现与定向验收完成，待主代理合回。
+- 状态：`[x]` 定向验收通过，已合回主线 `d16c77f`。
 - 基线：`ef5c1f277efb51e859edf7a5c0229803e8d425ce`（`dsh-wt/wt-61a39496`），开工时仅已有 `src/rtree_workflow/git_ops.py`；`tests/test_batch_history.py` 尚未创建。
 - 范围：只修改 `src/rtree_workflow/git_ops.py`，新增 `tests/test_batch_history.py`，并维护本详档；不改总索引、不改其他条目、不提交、不发布。
 - 实现：`history_contains_workflow_metadata` 和历史范围审计通过请求局部的 `_TreeBatch` 批量调用 `git cat-file --batch`，每批最多 128 棵；元数据检查只看根树，完整审计只按层批量读取去重后的实际树对象，不读 blob，不展开 gitlink/symlink；每批响应逐项核验 OID、type、size、LF 分隔及无尾随数据，二进制树按 40/64 位 OID 推导宽度并校验模式、名称及排序；缺失或损坏对象及 Git 失败均报 `WorkflowError`。`audit_tree` 保留原单树 `ls-tree` 路径，两者共用 `_audit_tree_entries`，保留历史豁免分段内去重、跨段重审、元数据固定顺序和违规去重顺序。

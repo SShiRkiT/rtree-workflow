@@ -35,6 +35,8 @@
 - `[x]` **M08：M06 与 M07 累计复核**｜完整回归、安装验证与主线门禁通过｜[阶段详档](<.state-files/M08-cumulative-review/_stage.md>)
 - `[x]` **M09：STATE.md 当前研发焦点去冗余规则与温和提醒**｜Skill、模板、清单指纹与非破坏性提醒已完成｜[阶段详档](<.state-files/M09-state-focus-dedup/_stage.md>)
 
+- `[x]` **M10：校验性能优化**｜同目标加速 11.61 倍；初跑 442 通过、3 失败、1 跳过，定向复验 4 通过；静态工具缺失未验｜[阶段详档](<.state-files/M10-validate-performance/_stage.md>)
+
 ## 基线与下一步
 
 - **回退基线：** M02 基线 `08bdc0c`（`main` 空首提交）；M03 基线 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`；M04 回退至 `release-base/v2.0.0`。
