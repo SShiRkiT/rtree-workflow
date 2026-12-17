@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
 
@@ -1118,7 +1119,6 @@ def rtree_sync_check(path: str | Path) -> _Result:
         manifest, status = _manifest(root)
         violations = []
         history_baseline = None
-        warnings: list[str] = []
         try:
             if status == "missing" and not git_repo:
                 manifest = {"template_version": TEMPLATE_VERSION, **default_sections()}
@@ -1129,81 +1129,101 @@ def rtree_sync_check(path: str | Path) -> _Result:
                 violations.extend(committed)
             else:
                 git_ops.public_history_baseline(root, manifest, None)
-            warnings.extend(_history_baseline_warnings(history_baseline))
         except WorkflowError as exc:
             policy_error = str(exc)
         else:
             policy_error = None
-        paths = {change["path"] for change in changes}
-        rtree_paths = {path for path in paths if path.startswith(".rtree/")}
-        state_paths = {path for path in rtree_paths if ".state-files/" in path}
-        decision_paths = {path for path in rtree_paths if ".decisions-files/" in path}
-        mainline = branch == WORKFLOW_BRANCH
-        suggestions: list[dict[str, Any]] = []
-
-        source_paths = {path for path in paths if (
-            path.startswith(("src/", "templates/", "skills/"))
-            or ("/" not in path and path.endswith((".py", ".toml", ".yaml", ".yml")))
-        )}
-        if source_paths and not state_paths:
-            suggestions.append({"target": ".rtree/.state-files/",
-                                "reason": "源码、模板或 Skill 有变更但未更新功能详档。",
-                                "triggers": sorted(source_paths), "priority": "medium"})
-        if (state_paths or source_paths) and ".rtree/STATE.md" not in paths:
-            reason = ("同步 STATE.md 总索引。" if mainline else
-                      "特性分支暂缓改总索引，合回后再同步 STATE.md")
-            suggestions.append({"target": ".rtree/STATE.md", "reason": reason,
-                                "triggers": sorted(state_paths | source_paths),
-                                "priority": "high" if mainline else "low"})
-        formal_decisions = {path for path in decision_paths
-                            if not path.endswith("0000-adr-template.md")}
-        if formal_decisions and ".rtree/DECISION.md" not in paths:
-            suggestions.append({"target": ".rtree/DECISION.md",
-                                "reason": "ADR 文件已变更但决策索引未同步。",
-                                "triggers": sorted(formal_decisions), "priority": "high"})
-        structural = {change["path"] for change in changes
-                      if change["status"].startswith(("A", "D")) and
-                      change["path"].startswith(("src/", "templates/", "skills/"))}
-        if structural and ".rtree/OVERVIEW.md" not in paths:
-            suggestions.append({"target": ".rtree/OVERVIEW.md",
-                                "reason": "顶层源码、模板或 Skill 拓扑变更，建议检查 OVERVIEW.md。",
-                                "triggers": sorted(structural), "priority": "low"})
         state_errors, state_warnings = _state_cross_checks(root)
         focus_warnings = _state_focus_warnings(root)
-        errors = [_policy_error(item) for item in violations] + state_errors
-        warnings.extend(state_warnings + focus_warnings)
-        suggestions.extend(
-            {"target": ".rtree/.state-files/", "reason": warning,
-             "triggers": [], "priority": "medium"}
-            for warning in state_warnings
+        return _sync_report(
+            branch, changes, violations, history_baseline,
+            state_errors, state_warnings, focus_warnings,
+            policy_error=policy_error, git_repo=git_repo,
         )
-        suggestions.extend(
-            {"target": ".rtree/STATE.md", "reason": warning,
-             "triggers": [".rtree/STATE.md"], "priority": "low"}
-            for warning in focus_warnings
-        )
-        if policy_error:
-            errors.insert(0, policy_error)
-        summary = f"检测到 {len(changes)} 项工作区变更，生成 {len(suggestions)} 条同步提醒。"
-        if violations or policy_error:
-            summary += " 发布策略门禁未通过，请升级清单或清理违规路径后重新检查。"
-        if state_errors:
-            summary += " 状态索引与详档不一致，请同步节点状态。"
-        if not errors and not changes and not suggestions:
-            summary = "工作区干净，无需同步提醒。" if git_repo else (
-                "工作区不是 Git 仓库，未发现可诊断变更。"
-            )
-        if _history_baseline_warnings(history_baseline):
-            summary += " 公开基线尖端仍有待清理路径。"
-        return {
-            "ok": not errors, "branch": branch, "changes": changes,
-            "suggestions": suggestions, "summary": summary,
-            "violations": violations, "errors": errors, "warnings": warnings,
-            "history_baseline": history_baseline,
-            **({"error": "；".join(errors)} if errors else {}),
-        }
     except _ERRORS as exc:
         return _failure(exc)
+
+
+def _sync_report(
+    branch: str | None, changes: list[dict[str, str]], violations: list[dict],
+    history_baseline: _Result | None, state_errors: list[str],
+    state_warnings: list[str], focus_warnings: list[str], *,
+    policy_error: str | None = None, git_repo: bool = True,
+) -> _Result:
+    """Format one sync report from completed checks without sharing their state."""
+    changes = deepcopy(changes)
+    violations = deepcopy(violations)
+    history_baseline = deepcopy(history_baseline)
+    state_errors = list(state_errors)
+    state_warnings = list(state_warnings)
+    focus_warnings = list(focus_warnings)
+    warnings: list[str] = _history_baseline_warnings(history_baseline)
+    paths = {change["path"] for change in changes}
+    rtree_paths = {path for path in paths if path.startswith(".rtree/")}
+    state_paths = {path for path in rtree_paths if ".state-files/" in path}
+    decision_paths = {path for path in rtree_paths if ".decisions-files/" in path}
+    mainline = branch == WORKFLOW_BRANCH
+    suggestions: list[dict[str, Any]] = []
+
+    source_paths = {path for path in paths if (
+        path.startswith(("src/", "templates/", "skills/"))
+        or ("/" not in path and path.endswith((".py", ".toml", ".yaml", ".yml")))
+    )}
+    if source_paths and not state_paths:
+        suggestions.append({"target": ".rtree/.state-files/",
+                            "reason": "源码、模板或 Skill 有变更但未更新功能详档。",
+                            "triggers": sorted(source_paths), "priority": "medium"})
+    if (state_paths or source_paths) and ".rtree/STATE.md" not in paths:
+        reason = ("同步 STATE.md 总索引。" if mainline else
+                  "特性分支暂缓改总索引，合回后再同步 STATE.md")
+        suggestions.append({"target": ".rtree/STATE.md", "reason": reason,
+                            "triggers": sorted(state_paths | source_paths),
+                            "priority": "high" if mainline else "low"})
+    formal_decisions = {path for path in decision_paths
+                        if not path.endswith("0000-adr-template.md")}
+    if formal_decisions and ".rtree/DECISION.md" not in paths:
+        suggestions.append({"target": ".rtree/DECISION.md",
+                            "reason": "ADR 文件已变更但决策索引未同步。",
+                            "triggers": sorted(formal_decisions), "priority": "high"})
+    structural = {change["path"] for change in changes
+                  if change["status"].startswith(("A", "D")) and
+                  change["path"].startswith(("src/", "templates/", "skills/"))}
+    if structural and ".rtree/OVERVIEW.md" not in paths:
+        suggestions.append({"target": ".rtree/OVERVIEW.md",
+                            "reason": "顶层源码、模板或 Skill 拓扑变更，建议检查 OVERVIEW.md。",
+                            "triggers": sorted(structural), "priority": "low"})
+    errors = [_policy_error(item) for item in violations] + state_errors
+    warnings.extend(state_warnings + focus_warnings)
+    suggestions.extend(
+        {"target": ".rtree/.state-files/", "reason": warning,
+         "triggers": [], "priority": "medium"}
+        for warning in state_warnings
+    )
+    suggestions.extend(
+        {"target": ".rtree/STATE.md", "reason": warning,
+         "triggers": [".rtree/STATE.md"], "priority": "low"}
+        for warning in focus_warnings
+    )
+    if policy_error:
+        errors.insert(0, policy_error)
+    summary = f"检测到 {len(changes)} 项工作区变更，生成 {len(suggestions)} 条同步提醒。"
+    if violations or policy_error:
+        summary += " 发布策略门禁未通过，请升级清单或清理违规路径后重新检查。"
+    if state_errors:
+        summary += " 状态索引与详档不一致，请同步节点状态。"
+    if not errors and not changes and not suggestions:
+        summary = "工作区干净，无需同步提醒。" if git_repo else (
+            "工作区不是 Git 仓库，未发现可诊断变更。"
+        )
+    if _history_baseline_warnings(history_baseline):
+        summary += " 公开基线尖端仍有待清理路径。"
+    return {
+        "ok": not errors, "branch": branch, "changes": changes,
+        "suggestions": suggestions, "summary": summary,
+        "violations": violations, "errors": errors, "warnings": warnings,
+        "history_baseline": history_baseline,
+        **({"error": "；".join(errors)} if errors else {}),
+    }
 
 
 def _history_baseline_warnings(history_baseline: _Result | None) -> list[str]:
@@ -1280,6 +1300,7 @@ def rtree_validate(
     metrics: _Result = {"line_counts": {}, "line_limits": LINE_LIMITS.copy()}
     violations: list[dict] = []
     history_baseline = None
+    sync_inputs: dict[str, Any] | None = None
     try:
         root = project_root(path)
         manifest, status = _manifest(root)
@@ -1375,12 +1396,28 @@ def rtree_validate(
                 _policy_error(item) for item in violations
                 if item.get("kind") != "metadata" or model != GIT_MODEL_V2
             )
+            if (
+                status == "present" and model == GIT_MODEL_V2
+                and facts.state == "GitRepo"
+            ):
+                sync_inputs = {
+                    "branch": branch, "changes": changes, "violations": violations,
+                    "history_baseline": history_baseline,
+                    "state_errors": state_errors, "state_warnings": state_warnings,
+                    "focus_warnings": focus_warnings,
+                }
         metrics["hooks_sha256"] = hooks
     except _ERRORS as exc:
         errors.append(str(exc))
     info_payload: Any = info
     if check_diff:
-        sync_check = rtree_sync_check(path)
+        if sync_inputs is not None:
+            try:
+                sync_check = _sync_report(**sync_inputs)
+            except _ERRORS:
+                sync_check = rtree_sync_check(path)
+        else:
+            sync_check = rtree_sync_check(path)
         if sync_check.get("ok"):
             info_payload = {"messages": info, "sync_check": sync_check}
             warnings.extend(
