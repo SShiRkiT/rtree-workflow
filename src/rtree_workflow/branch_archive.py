@@ -243,8 +243,14 @@ def _json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return value
 
 
-def _tag_record(root: Path, ref: str, oid: str) -> dict[str, object]:
-    _complete_history(root)
+def _tag_record(
+    root: Path, ref: str, oid: str, *,
+    proof: "_ArchiveProof | None" = None,
+) -> dict[str, object]:
+    if proof is None:
+        _complete_history(root)
+    else:
+        proof.require_history()
     if not git_ops._is_abandoned_archive_ref(ref):
         raise WorkflowError("新版归档引用命名无效。")
     if git_ops._is_symbolic_ref(root, ref):
@@ -467,12 +473,153 @@ def abandon_branch(
         return result
 
 
-def inspect_archives(root: Path) -> dict[str, object]:
-    """Read archive records and diagnostics without public-path audits.
+class _ArchiveProof:
+    """Share read-only history and workflow proofs within one inventory."""
 
-    Each malformed record produces an error independently. Legacy archive tags
-    are classified as merged only when ancestry is provable in development.
-    """
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._history_checked = False
+        self._history_error: Exception | None = None
+        self._workflow_checked = False
+        self._workflow: str | None = None
+        self._workflow_error: Exception | None = None
+
+    def history_error(self) -> Exception | None:
+        if not self._history_checked:
+            self._history_checked = True
+            try:
+                _complete_history(self.root)
+            except (OSError, ValueError, WorkflowError) as exc:
+                self._history_error = exc
+        return self._history_error
+
+    def require_history(self) -> None:
+        error = self.history_error()
+        if error is not None:
+            raise error
+
+    def workflow(self) -> tuple[str | None, Exception | None]:
+        if not self._workflow_checked:
+            self._workflow_checked = True
+            try:
+                self._workflow = _commit_ref(self.root, WORKFLOW_REF)
+            except (OSError, ValueError, WorkflowError) as exc:
+                self._workflow_error = exc
+        return self._workflow, self._workflow_error
+
+
+def _legacy_record(
+    root: Path, ref: str, oid: str, proof: _ArchiveProof, info: list[str],
+) -> dict[str, object]:
+    """Classify one legacy ref with the original strict checks; share proofs."""
+    record: dict[str, object] = {
+        "archive_ref": ref, "archive_oid": oid, "format": "legacy",
+        "branch": ref.removeprefix(_ARCHIVES), "tip_oid": None,
+        "status": "unclassified",
+    }
+    history_error = proof.history_error()
+    if history_error is not None:
+        info.append(f"{ref}：无法证明 legacy 合并关系：{history_error}")
+    else:
+        if git_ops._tag_chain_has_archive_marker(root, oid):
+            return _tag_record(root, ref, oid, proof=proof)
+        try:
+            tip = git_ops._resolve_commit(root, ref)
+            record["tip_oid"] = tip
+            workflow, workflow_error = proof.workflow()
+            if workflow_error is not None:
+                raise workflow_error
+            if (
+                tip is not None and workflow is not None
+                and git_ops._is_ancestor(root, tip, workflow)
+            ):
+                record["status"] = "merged"
+        except (OSError, ValueError, WorkflowError) as exc:
+            info.append(f"{ref}：无法证明 legacy 合并关系：{exc}")
+    if record["status"] == "unclassified":
+        info.append(f"{ref}：legacy 归档未分类，未假定已合并。")
+    return record
+
+
+_REF_FORMAT = "%(refname)%00%(objectname)%00%(symref)"
+
+
+def _ref_triples(data: bytes) -> list[tuple[str, str, str]] | None:
+    """Parse strict refname/objectname/symref triples, rejecting anomalies."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    entries: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        fields = line.split("\0")
+        if len(fields) != 3:
+            return None
+        ref, oid, symref = fields
+        if (
+            not ref.startswith(_ARCHIVES) or ref in seen
+            or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid) is None
+        ):
+            return None
+        seen.add(ref)
+        entries.append((ref, oid, symref))
+    return entries
+
+
+def _archive_snapshot(root: Path) -> list[tuple[str, str, str]] | None:
+    """Enumerate archive refs once; None selects the original serial path."""
+    result = git_ops.git_result(
+        root, "for-each-ref", f"--format={_REF_FORMAT}", _ARCHIVES,
+    )
+    if result.returncode:
+        return None
+    return _ref_triples(result.stdout)
+
+
+def _object_types(root: Path, oids: list[str]) -> dict[str, str] | None:
+    """Read object types in one batch; None means fall back per reference."""
+    data = "".join(f"{oid}\n" for oid in oids).encode("ascii")
+    result = git_ops.git_result(
+        root, "cat-file", "--batch-check=%(objectname) %(objecttype)", data=data,
+    )
+    if result.returncode:
+        return None
+    try:
+        lines = result.stdout.decode("ascii").splitlines()
+    except UnicodeDecodeError:
+        return None
+    if len(lines) != len(oids):
+        return None
+    kinds: dict[str, str] = {}
+    for expected, line in zip(oids, lines):
+        fields = line.split(" ")
+        if len(fields) != 2:
+            return None
+        oid, kind = fields
+        if oid != expected or kind not in (
+            "commit", "tree", "blob", "tag", "missing",
+        ):
+            return None
+        kinds[expected] = kind
+    return kinds
+
+
+def _merged_archives(
+    root: Path, workflow: str,
+) -> list[tuple[str, str, str]] | None:
+    """List archive refs reachable from the verified workflow commit."""
+    result = git_ops.git_result(
+        root, "for-each-ref", f"--merged={workflow}",
+        f"--format={_REF_FORMAT}", _ARCHIVES,
+    )
+    if result.returncode:
+        return None
+    return _ref_triples(result.stdout)
+
+
+def _inspect_archives_serial(root: Path) -> dict[str, object]:
+    """Original per-reference inventory, also used when batching is unsupported."""
     records: list[dict[str, object]] = []
     errors: list[str] = []
     warnings: list[str] = []
@@ -524,4 +671,108 @@ def inspect_archives(root: Path) -> dict[str, object]:
                 errors.append(f"{ref}：{exc}")
     except (OSError, ValueError, WorkflowError) as exc:
         errors.append(str(exc))
+    return result
+
+
+def inspect_archives(root: Path) -> dict[str, object]:
+    """Read archive records and diagnostics without public-path audits.
+
+    Each malformed record produces an error independently. Legacy archive tags
+    are classified as merged only when ancestry is provable in development.
+    Plain lightweight legacy refs share one enumeration and batched object
+    type and ancestry queries. Annotated, symbolic, reserved or undecidable
+    refs keep their original strict individual checks, and any batch failure
+    falls back to the original per-reference path.
+    """
+    try:
+        root = root.resolve()
+        git_ops.assert_git_root(root)
+        snapshot = _archive_snapshot(root)
+    except (OSError, ValueError, WorkflowError):
+        return _inspect_archives_serial(root)
+    if snapshot is None:
+        return _inspect_archives_serial(root)
+    entries = sorted(snapshot)
+    proof = _ArchiveProof(root)
+    kinds: dict[str, str] = {}
+    workflow: str | None = None
+    workflow_error: Exception | None = None
+    merged: set[tuple[str, str]] = set()
+    uncertain: set[str] = set()
+    # An incomplete history proves nothing: stay in the read-free legacy path
+    # without reading tag objects, and keep canonical refs strictly checked.
+    if entries and proof.history_error() is None:
+        workflow, workflow_error = proof.workflow()
+        plain = [
+            (ref, oid) for ref, oid, symref in entries
+            if not symref and not git_ops._is_abandoned_archive_ref(ref)
+        ]
+        if plain:
+            try:
+                typed = _object_types(
+                    root, list(dict.fromkeys(oid for _, oid in plain)),
+                )
+            except (OSError, ValueError, WorkflowError):
+                return _inspect_archives_serial(root)
+            if typed is None or any(
+                typed.get(oid) not in ("commit", "tag") for _, oid in plain
+            ):
+                return _inspect_archives_serial(root)
+            kinds = typed
+            candidates = {
+                ref: oid for ref, oid in plain if kinds[oid] == "commit"
+            }
+            if workflow is not None and candidates:
+                try:
+                    ancestors = _merged_archives(root, workflow)
+                except (OSError, ValueError, WorkflowError):
+                    return _inspect_archives_serial(root)
+                if ancestors is None:
+                    return _inspect_archives_serial(root)
+                for ref, oid, symref in ancestors:
+                    if symref or ref not in candidates:
+                        continue
+                    if candidates[ref] == oid:
+                        merged.add((ref, oid))
+                    else:
+                        # Identity differs from the single snapshot: ask the
+                        # original individual check about this ref only.
+                        uncertain.add(ref)
+    records: list[dict[str, object]] = []
+    errors: list[str] = []
+    warnings: list[str] = []
+    info: list[str] = []
+    result: dict[str, object] = {
+        "records": records, "errors": errors,
+        "warnings": warnings, "info": info,
+    }
+    for ref, oid, symref in entries:
+        try:
+            if symref:
+                raise WorkflowError(f"拒绝修改或信任符号引用：{ref}")
+            if git_ops._is_abandoned_archive_ref(ref):
+                records.append(_tag_record(root, ref, oid, proof=proof))
+                continue
+            # Only direct lightweight commits use the batch proof. Annotated
+            # tags, marker chains, reserved paths and undecidable refs retain
+            # the original individual checks and diagnostics.
+            if kinds.get(oid) != "commit" or ref in uncertain:
+                records.append(_legacy_record(root, ref, oid, proof, info))
+                continue
+            record: dict[str, object] = {
+                "archive_ref": ref, "archive_oid": oid, "format": "legacy",
+                "branch": ref.removeprefix(_ARCHIVES), "tip_oid": oid,
+                "status": (
+                    "merged" if (ref, oid) in merged else "unclassified"
+                ),
+            }
+            if record["status"] == "unclassified":
+                if workflow_error is not None:
+                    info.append(
+                        f"{ref}：无法证明 legacy 合并关系：{workflow_error}"
+                    )
+                info.append(f"{ref}：legacy 归档未分类，未假定已合并。")
+            records.append(record)
+        except (OSError, ValueError, WorkflowError) as exc:
+            errors.append(f"{ref}：{exc}")
     return result
