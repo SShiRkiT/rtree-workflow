@@ -23,3 +23,7 @@
 全量初跑：`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -B -m pytest -q -p no:cacheprovider --capture=sys </dev/null` 退出 1：442 通过，1 跳过，3 失败（828.19 秒）。`tests/test_cumulative_line_endings.py:191` 的 true/input/false 均因 STATE.md:38 指向缺失阶段详档。夹具按 git ls-files 复制，未跟踪的 `_stage.md` 未进入克隆。
 
 定向复验：阶段详档纳入跟踪后，`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -B -m pytest -q -p no:cacheprovider --capture=sys tests/test_cumulative_line_endings.py </dev/null` 退出 0，4 通过（22.04 秒），覆盖全部初跑失败参数。未重跑全套。
+
+## v2.3.2 发版准备（2026-12-17）
+
+状态：**准备中，尚未正式发布**。本版本沿用 M10 的校验性能优化，将包版本由 `2.3.1` 升至 `2.3.2`。不扩展实现范围、不重跑 M10 测试；提交后的真实 MCP 纯净预演仅用于核对与报批，正式发布须另行获批。

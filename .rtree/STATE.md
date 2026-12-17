@@ -40,5 +40,5 @@
 ## 基线与下一步
 
 - **回退基线：** M02 基线 `08bdc0c`（`main` 空首提交）；M03 基线 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`；M04 回退至 `release-base/v2.0.0`。
-- **最近完成**　M09 落地 `STATE.md` 去冗余规范、模板注释与温和提醒并准备发布 `v2.3.1`，定向回归 107+60 项通过；此前 M08 完整回归 378 项通过并已发布 `v2.3.0`。见 [M09 阶段详档](<.state-files/M09-state-focus-dedup/_stage.md>)、[M08 终验记录](<.state-files/M08-cumulative-review/06-final.md>)。
+- **最近完成**　M10 校验性能优化已合回并完成终验，沿用 [M10 阶段详档](<.state-files/M10-validate-performance/_stage.md>) 的验收证据。当前处于 `v2.3.2` 发版准备中，包版本升至 `2.3.2`，尚未正式发布；待真实 MCP 纯净预演核对后另行报批。
 - **发版记录**　`v2.2.0` 纳入 M04 本地模型排除及 M05 发布策略。版本来源、纯净发布和远端核验以 [M05 验收记录](<.state-files/M05-publish-policy/_stage.md>) 及对应 Git 引用为准。
