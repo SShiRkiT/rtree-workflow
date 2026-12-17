@@ -24,6 +24,9 @@
 
 定向复验：阶段详档纳入跟踪后，`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -B -m pytest -q -p no:cacheprovider --capture=sys tests/test_cumulative_line_endings.py </dev/null` 退出 0，4 通过（22.04 秒），覆盖全部初跑失败参数。未重跑全套。
 
-## v2.3.2 发版准备（2026-12-17）
+## v2.3.2 发版记录（2026-12-17）
 
-状态：**准备中，尚未正式发布**。本版本沿用 M10 的校验性能优化，将包版本由 `2.3.1` 升至 `2.3.2`。不扩展实现范围、不重跑 M10 测试；提交后的真实 MCP 纯净预演仅用于核对与报批，正式发布须另行获批。
+状态：**本地已发布**。沿用 M10 的校验性能优化，包版本由 `2.3.1` 升至 `2.3.2`，未扩展实现范围，未重跑 M10 测试。
+
+- 审批前真实 MCP `rtree_publish(dry_run=true)` 核对通过；用户明确批准该预演后，仅执行一次同参数 `rtree_publish(dry_run=false)`，返回 `ok=true`。实际发布提交 `6df40fa4384e87e7665a9489a71ac78b5550d5da`，唯一父提交 `bb5c5da94f4bf63ce50329c5415d6fad56dc9134`，树 `f9fba35647a71955d9324088b3adf88fccdf2c6b`；67 个公开路径，新增 3、修改 4、删除 0，零违规。
+- 本地 `repo-publish` 与轻量标签 `v2.3.2` 指向实际发布提交；轻量标签 `release-base/v2.3.2` 指向研发基线 `10c7ec1761e1c261c35b5b3711b7717de9998042`。发布后仅更新本次两份状态记录，不改变已获批来源和基线标签。远端状态以远端实际引用为准，未核验前不记作已推送。
