@@ -42,7 +42,209 @@ _GIT_OVERRIDES = (
 )
 LOCAL_EXCLUDE_RULE = "/dsh-orchestrator-model.md"
 LOCAL_EXCLUDE_CHANGE = "git:info/exclude"
-_METADATA_NAMES = ("AGENTS.md", ".rtree")
+_TREE_OID = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_TREE_BATCH_SIZE = 128
+_TREE_MODES = {
+    "40000": "tree", "100644": "blob", "100755": "blob",
+    "120000": "blob", "160000": "commit",
+}
+
+
+def _raw_tree_entries(
+    root: Path, data: bytes, width: int,
+) -> list[tuple[str, str, str, bytes]]:
+    """Validate one binary tree object without reading any referenced object."""
+    entries = []
+    seen_names: set[bytes] = set()
+    position = 0
+    previous_key = None
+    while position < len(data):
+        space = data.find(b" ", position)
+        if space <= position:
+            raise WorkflowError(f"Git 树对象格式损坏，缺少模式分隔：{root}")
+        mode_bytes = data[position:space]
+        try:
+            mode = mode_bytes.decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise WorkflowError(f"Git 树对象模式损坏：{root}") from exc
+        if mode not in _TREE_MODES:
+            raise WorkflowError(f"Git 树对象含无效模式 {mode!r}：{root}")
+        nul = data.find(b"\0", space + 1)
+        if nul < 0:
+            raise WorkflowError(f"Git 树对象格式损坏，缺少名称分隔：{root}")
+        name = data[space + 1:nul]
+        if (
+            not name or b"/" in name or name in (b".", b"..")
+            or name in seen_names
+        ):
+            raise WorkflowError(f"Git 树对象含无效条目名称：{root}")
+        seen_names.add(name)
+        kind = _TREE_MODES[mode]
+        key = name + (b"/" if kind == "tree" else b"")
+        if previous_key is not None and key <= previous_key:
+            raise WorkflowError(f"Git 树对象条目顺序或名称无效：{root}")
+        previous_key = key
+        start = nul + 1
+        end = start + width
+        if end > len(data):
+            raise WorkflowError(f"Git 树对象格式损坏，对象 ID 不完整：{root}")
+        entries.append((mode, kind, data[start:end].hex(), name))
+        position = end
+    return entries
+
+
+class _TreeBatch:
+    """Read request-local trees through bounded cat-file --batch commands."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    @staticmethod
+    def _width(trees: list[str]) -> int:
+        if not trees:
+            raise WorkflowError("批量读取树对象缺少对象 ID。")
+        widths = set()
+        for tree in trees:
+            try:
+                encoded = tree.encode("ascii", errors="strict")
+            except UnicodeEncodeError as exc:
+                raise WorkflowError(f"Git 树对象 ID 无效：{tree!r}") from exc
+            if not _TREE_OID.fullmatch(encoded):
+                raise WorkflowError(f"Git 树对象 ID 无效：{tree!r}")
+            widths.add(len(encoded) // 2)
+        if len(widths) != 1:
+            raise WorkflowError("同一批 Git 树对象的散列宽度不一致。")
+        return widths.pop()
+
+    def _read(self, trees: list[str]) -> dict[str, bytes]:
+        if not 1 <= len(trees) <= _TREE_BATCH_SIZE:
+            raise WorkflowError("Git 树对象批量大小超出限制。")
+        width = self._width(trees)
+        payload = b"".join(tree.encode("ascii") + b"\n" for tree in trees)
+        data = git(self.root, "cat-file", "--batch", data=payload)
+        objects: dict[str, bytes] = {}
+        position = 0
+        for tree in trees:
+            end = data.find(b"\n", position)
+            if end < 0:
+                raise WorkflowError(f"Git 树对象批量响应不完整：{tree}")
+            header = data[position:end].split(b" ")
+            position = end + 1
+            if (
+                len(header) != 3 or header[0] != tree.encode("ascii")
+                or header[1] != b"tree" or not header[2].isdigit()
+            ):
+                raise WorkflowError(f"Git 树对象缺失或响应头无效：{tree}")
+            try:
+                size = int(header[2])
+            except ValueError as exc:
+                raise WorkflowError(f"Git 树对象响应大小无效：{tree}") from exc
+            if str(size).encode("ascii") != header[2]:
+                raise WorkflowError(f"Git 树对象响应大小无效：{tree}")
+            end = position + size
+            if end >= len(data) or data[end:end + 1] != b"\n":
+                raise WorkflowError(f"Git 树对象响应长度或分隔无效：{tree}")
+            objects[tree] = data[position:end]
+            position = end + 1
+        if position != len(data):
+            raise WorkflowError("Git 树对象批量响应含多余数据。")
+        return objects
+
+    def history_metadata(self, trees: Iterable[str]) -> list[str]:
+        """Inspect only root trees; never descend into their entries."""
+        roots = list(dict.fromkeys(trees))
+        found: set[str] = set()
+        for start in range(0, len(roots), _TREE_BATCH_SIZE):
+            chunk = roots[start:start + _TREE_BATCH_SIZE]
+            objects = self._read(chunk)
+            width = self._width([roots[0]])
+            for tree in chunk:
+                names = {
+                    entry[3] for entry in _raw_tree_entries(
+                        self.root, objects[tree], width,
+                    )
+                }
+                found.update(
+                    name for name in _METADATA_NAMES
+                    if name.encode("ascii") in names
+                )
+                if len(found) == len(_METADATA_NAMES):
+                    break
+            if len(found) == len(_METADATA_NAMES):
+                break
+        return [name for name in _METADATA_NAMES if name in found]
+
+    def _walk(self, roots: list[str]) -> dict[
+        str, list[tuple[str, str, str, bytes]],
+    ]:
+        parsed: dict[str, list[tuple[str, str, str, bytes]]] = {}
+        discovered = set(roots)
+        pending = roots
+        while pending:
+            layer = list(dict.fromkeys(pending))
+            following = []
+            for start in range(0, len(layer), _TREE_BATCH_SIZE):
+                chunk = layer[start:start + _TREE_BATCH_SIZE]
+                objects = self._read(chunk)
+                width = self._width([layer[0]])
+                for tree in chunk:
+                    entries = _raw_tree_entries(self.root, objects[tree], width)
+                    parsed[tree] = entries
+                    for _, kind, child, _ in entries:
+                        if kind == "tree" and child not in discovered:
+                            discovered.add(child)
+                            following.append(child)
+                del objects
+            pending = following
+        return parsed
+
+    @staticmethod
+    def _entries_and_roots(
+        root: str, parsed: dict[str, list[tuple[str, str, str, bytes]]],
+    ) -> tuple[dict[str, tuple[str, str, str]], set[str]]:
+        entries: dict[str, tuple[str, str, str]] = {}
+        root_names: set[str] = set()
+        pending = [("", root)]
+        while pending:
+            prefix, tree = pending.pop()
+            for mode, kind, oid, raw_name in parsed[tree]:
+                try:
+                    name = raw_name.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise WorkflowError(
+                        f"Git 树条目名称不是有效 UTF-8：{tree}"
+                    ) from exc
+                path = prefix + name
+                if kind == "tree":
+                    pending.append((path + "/", oid))
+                else:
+                    entries[path] = (mode, kind, oid)
+                if not prefix:
+                    root_names.add(name)
+        return entries, root_names
+
+    def audit_trees(
+        self, trees: Iterable[str], manifest: dict, *,
+        historical_exemption: bool = False,
+        project_tree: bool = False,
+    ) -> list[dict]:
+        """Visit each request deduplicated tree and subtree layer by layer."""
+        roots = list(dict.fromkeys(trees))
+        violations: list[dict] = []
+        for start in range(0, len(roots), _TREE_BATCH_SIZE):
+            chunk = roots[start:start + _TREE_BATCH_SIZE]
+            parsed = self._walk(chunk)
+            for tree in chunk:
+                entries, root_names = self._entries_and_roots(tree, parsed)
+                violations.extend(_audit_tree_entries(
+                    entries, root_names, manifest,
+                    historical_exemption=historical_exemption,
+                    project_tree=project_tree,
+                ))
+            del parsed
+        return violations
+
+
 _PROTECTED_BRANCHES = {WORKFLOW_BRANCH, PUBLISH_BRANCH, "main", "master"}
 _VERSION_PATTERN = re.compile(
     r"v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?"
@@ -464,12 +666,7 @@ def history_contains_workflow_metadata(root: Path, rev_range: str) -> list[str]:
         root, "rev-list", "--format=%T", "--no-commit-header",
         "--end-of-options", rev_range, "--",
     ).splitlines()
-    found: set[str] = set()
-    for tree in dict.fromkeys(trees):
-        found.update(_metadata_in_tree(root, tree))
-        if len(found) == len(_METADATA_NAMES):
-            break
-    return [name for name in _METADATA_NAMES if name in found]
+    return _TreeBatch(root).history_metadata(trees)
 
 
 def get_private_backup_remotes(root: Path) -> list[str]:
@@ -788,29 +985,45 @@ def public_history_baseline(
     )
 
 
-def audit_tree(
-    root: Path, manifest: dict, oid: str, *, historical_exemption: bool = False,
-    project_tree: bool = False,
+def _audit_tree_entries(
+    entries: dict[str, tuple[str, str, str]], root_names: set[str], manifest: dict,
+    *, historical_exemption: bool = False, project_tree: bool = False,
 ) -> list[dict]:
-    """Audit every leaf and detect forbidden empty root trees."""
-    entries = tree_entries(root, oid)
+    """Apply the same path, root-entry and metadata rules to either reader."""
     paths = set(projected_paths(entries) if project_tree else entries)
     forbidden = manifest["workspace_hygiene"]["forbidden_root_entries"]
     if forbidden:
         occupied = {path.split("/", 1)[0] for path in paths}
-        root_entries = git(
-            root, "ls-tree", "-z", "--name-only", oid, "--",
-        ).split(b"\0")
-        top = {name.decode("utf-8") for name in root_entries if name}
-        paths.update((top & set(forbidden)) - occupied)
+        paths.update((root_names & set(forbidden)) - occupied)
         if project_tree:
             paths = set(projected_paths(paths))
     violations = audit_paths(
         manifest, sorted(paths), historical_exemption=historical_exemption,
     )
     if not project_tree:
-        violations.extend(metadata_violations(_metadata_in_tree(root, oid)))
+        violations.extend(metadata_violations(
+            name for name in _METADATA_NAMES if name in root_names
+        ))
     return violations
+
+
+def audit_tree(
+    root: Path, manifest: dict, oid: str, *, historical_exemption: bool = False,
+    project_tree: bool = False,
+) -> list[dict]:
+    """Audit every leaf and detect forbidden empty root trees."""
+    entries = tree_entries(root, oid)
+    root_names: set[str] = set()
+    forbidden = manifest["workspace_hygiene"]["forbidden_root_entries"]
+    if forbidden or not project_tree:
+        root_entries = git(
+            root, "ls-tree", "-z", "--name-only", oid, "--",
+        ).split(b"\0")
+        root_names = {name.decode("utf-8") for name in root_entries if name}
+    return _audit_tree_entries(
+        entries, root_names, manifest,
+        historical_exemption=historical_exemption, project_tree=project_tree,
+    )
 
 
 def audit_history(root: Path, manifest: dict, oid: str) -> list[dict]:
@@ -827,18 +1040,18 @@ def _audit_history_ranges(
 ) -> list[dict]:
     """Audit caller-selected ranges with independent tree deduplication."""
     violations: list[dict] = []
+    reader = _TreeBatch(root)
     for historical_exemption, revisions in ranges:
         trees = _text(
             root, "rev-list", "--format=%T", "--no-commit-header",
             "--end-of-options", *revisions, "--",
         ).splitlines()
         # Recheck trees shared by both ranges under the rules for each range.
-        for tree in dict.fromkeys(trees):
-            for item in audit_tree(
-                root, manifest, tree, historical_exemption=historical_exemption,
-            ):
-                if item not in violations:
-                    violations.append(item)
+        for item in reader.audit_trees(
+            trees, manifest, historical_exemption=historical_exemption,
+        ):
+            if item not in violations:
+                violations.append(item)
     return violations
 
 
