@@ -2,7 +2,7 @@
 
 - 状态：`[x]` 主代理审查后的 partial/promisor 检查顺序补强已完成；原 114 pass 证据保留，不重跑五文件，待主代理审查合回。
 - 根仓基线：`a42ab4ddd7d5f2cf08a3d6f4996e82b2e8c48172`；功能冻结：`abd1b5625be21c790d3f513dfcf7dce4e736777b`。
-- 范围：仅执行主代理确定的修复 B，修改 [git_ops.py](<../../../src/rtree_workflow/git_ops.py>)、[branch_archive.py](<../../../src/rtree_workflow/branch_archive.py>) 和新增 [test_cumulative_archive.py](<../../../tests/test_cumulative_archive.py>)；不变更旧 API 参数/回执或公开推送策略。
+- 范围：仅执行主代理确定的修复 B，修改 [git_ops.py](<../../../src/rtree_workflow/git_ops.py>)、[branch_archive.py](<../../../src/rtree_workflow/branch_archive.py>) 和新增 test_cumulative_archive.py；不变更旧 API 参数/回执或公开推送策略。
 - 已定决策：完整 canonical 路径或附注对象 kind 标记识别新格式；普通旧 archive 路径继续按 legacy 分类。旧归档 API 将命中新格式保留路径时，在任何 ref 更新前拒绝并提示重命名。已有冲突不覆写、不迁移。
 - 验收条件：真实 Git 验证旧 abandoned/legacy 和嵌套路径兼容、canonical 轻量 Tag 损坏诊断、改名/损坏 kind Tag 仍严格诊断、保留路径拒绝不改引用，以及现有公开 identity gates 不回退。
 - 验收：首轮新增 22 个参数化真实 Git 场景；唯一一次实际收集的五文件定向测试 `114 passed in 357.26s (0:05:57)`，exit 0，含既有公开 identity gates，无失败断言；命令、仓外临时目录与环境探测记录见 [发布验收详档](<01-history-and-publish.md>)。

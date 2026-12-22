@@ -6,7 +6,7 @@
 
 ## 目标、边界与依赖
 
-根目标是消除 [最终验收记录](<05-validation.md#L145>) 的真实跨检出 SHA256 阻塞。可见交付仅为根 [.gitattributes](<../../../.gitattributes>)、[manifest](<../../.manifest.json>)、[新增回归](<../../../tests/test_cumulative_line_endings.py>) 和本文；生产源码、现有测试、模板语义、版本、策略、基线、总 STATE 与 ADR 不变。
+根目标是消除 [最终验收记录](<05-validation.md#L145>) 的真实跨检出 SHA256 阻塞。可见交付仅为根 [.gitattributes](<../../../.gitattributes>)、[manifest](<../../.manifest.json>)、新增回归 和本文；生产源码、现有测试、模板语义、版本、策略、基线、总 STATE 与 ADR 不变。
 
 | 叶子 | 依赖 | 写入边界 | 可验证完成条件 |
 | --- | --- | --- | --- |

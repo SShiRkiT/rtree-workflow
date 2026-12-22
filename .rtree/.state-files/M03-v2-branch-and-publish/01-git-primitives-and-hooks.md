@@ -23,7 +23,7 @@
 
 | 交付 | 状态 | 验收结果与证据 |
 | --- | --- | --- |
-| 1A 初始化与接管 | `[x]` 已完成 | `init_v2_repo` 已落地；[v2 Git 单测](<../../../tests/test_git_v2.py>) 验证新建双分支拓扑（无本地 `main`）、接管保留原 `main` 与共同祖先，以及污染基线停下核实。 |
+| 1A 初始化与接管 | `[x]` 已完成 | `init_v2_repo` 已落地；v2 Git 单测 验证新建双分支拓扑（无本地 `main`）、接管保留原 `main` 与共同祖先，以及污染基线停下核实。 |
 | 1A 纯净发布 | `[x]` 已完成 | `publish_clean_tree` 已落地；验证发布树和全部祖先提交树不含根 `AGENTS.md` 与 `.rtree/`，记录来源完整哈希且不改工作区和实际索引，覆盖连续发布、上游纯净合并及失败一致性。 |
 | 1A 归档与版本追溯 | `[x]` 已完成 | `archive_branch` 已落地；验证合回后打 `archive/<branch>` Tag 并原子删分支、失败保留分支，以及 `vX.Y.Z`、`release-base/vX.Y.Z` 与热修追溯链。 |
-| 1B 双钩子 | `[x]` 已完成 | v2 双钩子模板已落地；[v2 钩子单测](<../../../tests/test_hooks_v2.py>) 验证阻止研发历史合入 `repo-publish`、保护目标与对外远端拦截、轻量/附注 Tag 解引用及 `rtree.privateBackupRemote` 私有备份白名单不可覆盖硬拦截。 |
+| 1B 双钩子 | `[x]` 已完成 | v2 双钩子模板已落地；v2 钩子单测 验证阻止研发历史合入 `repo-publish`、保护目标与对外远端拦截、轻量/附注 Tag 解引用及 `rtree.privateBackupRemote` 私有备份白名单不可覆盖硬拦截。 |

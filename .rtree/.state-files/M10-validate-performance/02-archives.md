@@ -3,7 +3,7 @@
 - 状态：`[x]` 定向验收通过，已合回主线 `d16c77f`。
 - 分支：`dsh-wt/wt-5a2e27e8`；独立 worktree，不提交、不合并、不发版。
 - 根仓基线：`ef5c1f277efb51e859edf7a5c0229803e8d425ce`（`release: prepare v2.3.1 ...`）。
-- 范围：仅修改 [branch_archive.py](<../../../src/rtree_workflow/branch_archive.py>) 的只读 `inspect_archives` 及其私有辅助；新增 [test_archive_inventory_perf.py](<../../../tests/test_archive_inventory_perf.py>)；本详档。
+- 范围：仅修改 [branch_archive.py](<../../../src/rtree_workflow/branch_archive.py>) 的只读 `inspect_archives` 及其私有辅助；新增 test_archive_inventory_perf.py；本详档。
 - 不改：任何写操作、其他条目源码/文档、总索引、目标项目或安装配置；不运行全套。
 - 背景：母库一次 `rtree_validate(diff=True)` 实测 29.796 秒、1212 个子进程，`ls-tree` 887 次，归档 6.185 秒；本条只处理归档清单中常见轻量 legacy 路径的逐条进程开销。
 - 方案：单次 `for-each-ref` 枚举 refname/objectname/symref；整份清单复用一次 `_complete_history` 与一次 `_commit_ref(WORKFLOW_REF)`；完整历史通过后批量取 objecttype，再以 `--merged=<已验证 workflow OID>` 查合并集合，仅接受 ref+oid 一致且为直接 commit、非符号的轻量 legacy；未合并保留 `unclassified` 与 `tip_oid`；附注 Tag、保留的新版路径、符号引用及其他不可确定项逐个回退原判断；任何批量异常/不支持/输出不一致整体回退逐条原路径。
@@ -11,7 +11,7 @@
 ## 验收证据
 
 - 基线：分支 `dsh-wt/wt-5a2e27e8`（根仓节点 `ef5c1f277efb51e859edf7a5c0229803e8d425ce`）；开工时工作区干净，仅创建本详档。
-- 红：先新增 [test_archive_inventory_perf.py](<../../../tests/test_archive_inventory_perf.py>) 并执行 `PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -m pytest -q -p no:cacheprovider tests/test_archive_inventory_perf.py`，退出码 1，`7 failed, 3 passed in 57.21s`。其中计数例首次因新测试把未合并预期误写为 `unmerged`（实际契约是 `unclassified`）断言失败，已修正测试预期；其余失败是旧实现无批量路径导致，如注入 batch 失败后未出现 `cat-file --batch-check` 调用、OID 不一致时仍逐条判断，以及缺少 workflow 时未正确保留未分类。
+- 红：先新增 test_archive_inventory_perf.py 并执行 `PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -m pytest -q -p no:cacheprovider tests/test_archive_inventory_perf.py`，退出码 1，`7 failed, 3 passed in 57.21s`。其中计数例首次因新测试把未合并预期误写为 `unmerged`（实际契约是 `unclassified`）断言失败，已修正测试预期；其余失败是旧实现无批量路径导致，如注入 batch 失败后未出现 `cat-file --batch-check` 调用、OID 不一致时仍逐条判断，以及缺少 workflow 时未正确保留未分类。
 - 绿（指定定向命令）：`PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -m pytest -q -p no:cacheprovider tests/test_archive_inventory_perf.py tests/test_cumulative_archive.py </dev/null`，退出码 0，`34 passed in 104.19s`（新增 10 例 + 既有累计归档 24 例；插件自动加载、bytecode 与缓存写入关闭）。
 - 计数回归：真实 Git 仓库创建 120 个轻量 legacy Tag（40 个指向研发祖先、80 个指向未合并尖端），在 `subprocess.run` 边界计数整个 `inspect_archives` 调用（含顶层 Git 自检），断言全部 merged/unclassified 与 tip_oid/archive_oid 正确且总进程数 ≤ 12。
 - 混合回归（真实 Git 引用，同一清单）：轻量已合并/未合并、附注 Tag 已合并/未合并（均保持 legacy，不被批量当成轻量）、符号引用逐条报错、canonical 保留路径轻量 Tag 严格报错、带 archive kind 标记但非 canonical 的附注 Tag 按新版严格报错、树对象保持 unclassified 且 tip_oid 为 None；检查 records/errors/info 完整一致。

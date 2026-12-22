@@ -20,7 +20,7 @@
 - 唯一完整回归使用 Python 3.14.0。结果为 286 passed、1 failed、1 skipped、4960 warnings，耗时 561.16 秒，退出码 1。警告来自 pytest-asyncio 的弃用调用。唯一跳过的原因为 `当前平台无法创建目录符号链接`。[跳过位置](<../../../tests/test_m05_policy.py#L234>)
 - 唯一失败为 `test_agents_render_contains_v2_branch_and_push_rules`，报 `AssertionError: '分支保护' not found`。将 AGENTS 模板措辞改为「客户远端须启用分支保护和 Tag 保护。」后，复跑完整模板测试文件，结果为 9 passed、1 warning，耗时 0.71 秒，退出码 0。全量和补验合计为 287 个不同的非跳过用例提供了通过证据。[测试断言](<../../../tests/test_templates_v2.py#L115>) · [AGENTS 模板](<../../../templates/root/AGENTS.md.tpl#L27>)
 - 修订后再次标准预演及应用升级，`upgrade_root_agents=false`，仅刷新清单的 `templates_sha256["AGENTS.md"]`。发布策略、工作区卫生、历史基线和其他清单字段均一致。[清单](<../../.manifest.json>)
-- 全量 JUnit 确认合回前跳过的 3 项均已运行并通过，覆盖延迟导入适配、临时 Git 仓中的预览与确认令牌归档、MCP 应用与 CLI 升级本地排除规则。[接口测试](<../../../tests/test_branch_archive_interfaces.py#L213>) · [归档测试](<../../../tests/test_branch_archive_interfaces.py#L477>) · [升级集成测试](<../../../tests/test_cli_mcp_v2.py#L256>)
+- 全量 JUnit 确认合回前跳过的 3 项均已运行并通过，覆盖延迟导入适配、临时 Git 仓中的预览与确认令牌归档、MCP 应用与 CLI 升级本地排除规则。接口测试 · 归档测试 · 升级集成测试
 - 在仓外隔离 Git 仓运行真实 CLI。预览前后 refs 完全一致，执行通过 `--confirmed --confirm-token`，六项计划字段逐一相符。附注 Tag 的对象 OID 与回执一致，解引用后是废弃分支尖端，分支引用已移除。`inspect` 返回一条匹配归档，`sync-check` 和 `validate --diff` 均通过。
 - 源码 CLI 与真实 MCP stdio `sync-check`、`validate --diff` 的结构化回执一致，各为 0 错误、0 警告、0 违规、0 同步提醒。`git diff --check` 通过，Git 仅提示相关文件后续会将 CRLF 归一为 LF。
 - [仓库 Skill](<../../../skills/rtree-workflow/SKILL.md>)、[模板 Skill](<../../../templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md>)、[已安装 Skill](<../../.misc/.skill/rtree-workflow/SKILL.md>) 字节相同，各 5197 字节，SHA256 为 `0778309040e16217b3b4b4d20b84f71d03f47f1eb3f5e6175b3b1a3b77c00f86`。

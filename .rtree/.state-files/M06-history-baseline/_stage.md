@@ -12,7 +12,7 @@
 | [02-engine](<02-engine.md>) | 升级预览、校验、同步诊断与修复发布 | 01 |
 | [03-hooks](<03-hooks.md>) | 已安装双钩子与受信远端 CI | 01、02 |
 | [04-verification](<04-verification.md>) | 提交图边界和全量终验 | 01 至 03 |
-| [协议端到端验收](<../../../tests/test_history_baseline_e2e.py>)与文档 | 仓外临时 Git 仓的 CLI／MCP 闭环、真实推送、存量迁移指南 | 01 至 03 |
+| 协议端到端验收与文档 | 仓外临时 Git 仓的 CLI／MCP 闭环、真实推送、存量迁移指南 | 01 至 03 |
 
 ## 阶段验收
 

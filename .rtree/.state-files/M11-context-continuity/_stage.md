@@ -77,7 +77,7 @@
 
 ## 通用验收 SOP
 
-- **定向回归：** `python -m pytest -q tests/test_state_focus_dedup.py tests/test_templates_v2.py tests/test_cumulative_line_endings.py`，另跑新增测试。
+- **定向回归：** `python -m pytest -q tests/test_state_focus_dedup.py tests/test_templates_v2.py tests/test_m11_context_continuity.py`。
 - **全量回归：** `python -m pytest -q`，由叶子 E 在集成阶段执行。
 - **门禁次序：** 先运行 `python -m rtree_workflow sync-check . --json`，再运行 `python -m rtree_workflow validate . --json`；核对受管漂移、变更清单和未验证项。失败先定位，不用重复运行掩盖失败。
 - **运行态卫生：** 测试或诊断不得在仓库根遗留 `.pytest_cache/` 等未登记运行态目录；可用 `-p no:cacheprovider` 避免生成缓存，或仅清理本次运行产生的残留后再跑门禁。不得修改 `.gitignore` 或发布策略清单来绕过。

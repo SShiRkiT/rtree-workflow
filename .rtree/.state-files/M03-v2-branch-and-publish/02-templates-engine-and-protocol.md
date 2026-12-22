@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | 1C 草稿模板 | `[x]` 已完成 | 已交付 [草稿忽略规则](<../../../templates/.rtree/.scratch/.gitignore>)；[v2 模板单测](<../../../tests/test_templates_v2.py>) 验证允许跟踪 `.rtree/.scratch/` 纯文本草稿并忽略 `.tmp/`、`*.log`、`*.dump`、`*.zip`、`*.env`。 |
 | 1C 打包与入口模板 | `[x]` 已完成 | [pyproject.toml](<../../../pyproject.toml>) 已纳入 `.scratch/.gitignore` 与 v2 模板打包；[AGENTS.md 模板](<../../../templates/root/AGENTS.md.tpl>) 已更新至 v2 规则并通过安装态校验。 |
-| 2A 引擎与版本隔离 | `[x]` 已完成 | [v2 引擎单测](<../../../tests/test_engine_v2.py>) 与 [原有引擎单测](<../../../tests/test_engine.py>) 验证 v2 初始化、接管、发布、归档及 v1/v2 模型规则隔离（无交叉误判）。 |
+| 2A 引擎与版本隔离 | `[x]` 已完成 | v2 引擎单测 与 [原有引擎单测](<../../../tests/test_engine.py>) 验证 v2 初始化、接管、发布、归档及 v1/v2 模型规则隔离（无交叉误判）。 |
 | 2A `rtree_validate` | `[x]` 已完成 | 已覆写校验分支拓扑、发布树与祖先纯净度、Tag、双钩子与模板漂移，有效场景全绿、异常场景准确报错。 |
-| 2B MCP、CLI 与公共导出 | `[x]` 已完成 | CLI 新增 `publish` / `archive-branch`，MCP 新增 `rtree_publish` / `rtree_archive_branch`；[v2 协议单测](<../../../tests/test_cli_mcp_v2.py>) 与 [协议基线单测](<../../../tests/test_protocol.py>) 验证参数、退出码与 stdio 纯净性。 |
+| 2B MCP、CLI 与公共导出 | `[x]` 已完成 | CLI 新增 `publish` / `archive-branch`，MCP 新增 `rtree_publish` / `rtree_archive_branch`；v2 协议单测 与 [协议基线单测](<../../../tests/test_protocol.py>) 验证参数、退出码与 stdio 纯净性。 |
 | 2B Skill 同步 | `[x]` 已完成 | 仓内 [rtree-init Skill](<../../../skills/rtree-init/SKILL.md>) 已同步 v2 八工具、双常驻分支、归档与纯净发布流程（本机 Skill 安装路径同步归口批次 3C 终验）。 |

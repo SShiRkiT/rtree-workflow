@@ -2,7 +2,7 @@
 
 - 状态：`[x]` 已完成实现与本叶子的定向验收；待主代理审查合回。
 - 根仓基线：`a42ab4ddd7d5f2cf08a3d6f4996e82b2e8c48172`；功能冻结：`abd1b5625be21c790d3f513dfcf7dce4e736777b`。
-- 范围：仅执行主代理确定的修复 A，修改 [git_ops.py](<../../../src/rtree_workflow/git_ops.py>) 和新增 [test_cumulative_publish.py](<../../../tests/test_cumulative_publish.py>)；不变更公共 API、history_policy、pre-push 或清单。
+- 范围：仅执行主代理确定的修复 A，修改 [git_ops.py](<../../../src/rtree_workflow/git_ops.py>) 和新增 test_cumulative_publish.py；不变更公共 API、history_policy、pre-push 或清单。
 - 已定决策：`previous` 继续严格验证固定基线祖先关系；额外公开父亲复用私有范围审计，分别扫描完整父史的元数据/硬禁，以及排除固定基线可达集合后的严格项目策略。每个范围独立去重树。
 - 验收条件：真实 Git 覆盖干净分叉双父发布、共同旧违规历史豁免、新违规删除后仍拦截、旧树重用与旁支严格审计、元数据/硬禁不豁免，以及真实 ref 锁导致事务 prepare 失败无引用半更新。
 - 验收：新增 12 个参数化真实 Git 场景；唯一一次实际收集的五文件定向测试 `114 passed in 357.26s (0:05:57)`，exit 0，含新增 A/B 共 34 场景与既有回归 80 场景；无失败断言。

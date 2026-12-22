@@ -13,7 +13,7 @@
 
 ## 复验
 
-- `python -m pytest -s -p no:cacheprovider -q tests/test_hooks_v2.py tests/test_m05_gate.py` 在临时 Git 仓库通过 28 项，覆盖原钩子回归与 CI 检查器。测试期间只使用本地 Git 传输。参见 [钩子测试](<../../../tests/test_hooks_v2.py>)、[CI 检查器测试](<../../../tests/test_m05_gate.py>)。
+- `python -m pytest -s -p no:cacheprovider -q tests/test_hooks_v2.py tests/test_m05_gate.py` 在临时 Git 仓库通过 28 项，覆盖原钩子回归与 CI 检查器。测试期间只使用本地 Git 传输。参见 钩子测试、CI 检查器测试。
 - `git diff --check`、双钩子 `sh -n`、CI YAML 解析和 Bash 脚本语法验证已通过。
 
 ### 离线 wheel 冒烟

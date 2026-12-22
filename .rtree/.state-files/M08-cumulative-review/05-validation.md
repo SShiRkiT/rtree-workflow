@@ -53,18 +53,18 @@ PYTHONUTF8=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1 \
 
 | 累计复核文件 | 本轮实际通过 | skipped |
 | --- | ---: | ---: |
-| [test_cumulative_archive](<../../../tests/test_cumulative_archive.py>) | 24 | 0 |
+| test_cumulative_archive | 24 | 0 |
 | [test_cumulative_assets](<../../../tests/test_cumulative_assets.py>) | 2 | 0 |
-| [test_cumulative_ci](<../../../tests/test_cumulative_ci.py>) | 5 | 0 |
-| [test_cumulative_publish](<../../../tests/test_cumulative_publish.py>) | 12 | 0 |
+| test_cumulative_ci | 5 | 0 |
+| test_cumulative_publish | 12 | 0 |
 | [test_cumulative_sync](<../../../tests/test_cumulative_sync.py>) | 48 | 0 |
 | **合计** | **91** | **0** |
 
 旧 M07 三个延迟导入用例逐项在 JUnit 确认通过，没有因模块缺失 skip：
 
-- [test_engine_forwards_options_and_core_errors](<../../../tests/test_branch_archive_interfaces.py#L213>)。
-- [test_preview_token_gate_and_confirmed_execution](<../../../tests/test_branch_archive_interfaces.py#L477>)。
-- [test_apply_mcp_and_upgrade_cli_report_local_exclude](<../../../tests/test_cli_mcp_v2.py#L256>)。
+- test_engine_forwards_options_and_core_errors。
+- test_preview_token_gate_and_confirmed_execution。
+- test_apply_mcp_and_upgrade_cli_report_local_exclude。
 
 唯一平台 skip 是 [test_scan_root_does_not_follow_symlinked_directory](<../../../tests/test_m05_policy.py#L234>)，完整理由为 `当前平台无法创建目录符号链接`；日志精确记录 `SKIPPED [1] tests\test_m05_policy.py:234: 当前平台无法创建目录符号链接`。因此不声称该目录 symlink 场景已实际通过，也不声称全平台通过。
 
