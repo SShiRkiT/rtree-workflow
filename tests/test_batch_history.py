@@ -278,10 +278,12 @@ def test_history_walk_layers_bounded_batches_and_no_ls_tree(tmp_path: Path, monk
 
 
 def test_wide_history_batches_are_bounded_and_release_request_state(tmp_path: Path, monkeypatch) -> None:
+    assert git_ops._TREE_BATCH_SIZE == 128
+    monkeypatch.setattr(git_ops, "_TREE_BATCH_SIZE", 4)
     git = _Git(tmp_path / "objects")
     parent = None
     trees = []
-    for i in range(260):
+    for i in range(16):
         leaf = git.tree([("100644", "blob", git.blob, f"file-{i:03}".encode())])
         trees.append(leaf)
         parent = git.commit(leaf, *([parent] if parent else []))
@@ -290,8 +292,8 @@ def test_wide_history_batches_are_bounded_and_release_request_state(tmp_path: Pa
     manifest = _manifest(allow_paths=["file-*"])
     assert git_ops._audit_history_ranges(git.repo, manifest, [(False, ["main"])]) == []
     batches = [data.splitlines() for args, data in calls if args[:2] == ("cat-file", "--batch")]
-    assert len(batches) == 3  # 128 + 128 + 4 trees in the same directory layer
-    assert all(1 <= len(batch) <= 128 for batch in batches)
+    assert len(batches) == 4  # Four trees per batch in the same directory layer
+    assert all(len(batch) == 4 for batch in batches)
     assert len(calls) < len(trees)
     assert not any(args[0] == "ls-tree" for args, _ in calls)
 
@@ -409,34 +411,36 @@ def test_git_error_propagates(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_metadata_history_counts_git_calls_not_per_tree(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(git_ops, "_TREE_BATCH_SIZE", 4)
     git, trees, commits = _graph(tmp_path / "objects")
-    # 260 distinct newer trees; forbidden metadata is only in the oldest root.
+    # 14 distinct newer trees; forbidden metadata is only in the oldest root.
     forbidden_root = git.tree([
         ("100644", "blob", git.blob, b"docs"),
         ("100644", "blob", git.blob, b"AGENTS.md"),
         ("040000", "tree", git.empty, b".rtree"),
     ])
     parent = git.commit(forbidden_root)
-    for i in range(260):
+    for i in range(14):
         leaf = git.tree([("100644", "blob", git.blob, f"file-{i:03}".encode())])
         parent = git.commit(leaf, parent)
     git.run("update-ref", "refs/heads/main", parent.decode())
     calls = _calls(monkeypatch)
     assert git_ops.history_contains_workflow_metadata(git.repo, "main") == ["AGENTS.md", ".rtree"]
     batch_sizes = [data.count(b"\n") for args, data in calls if args[:2] == ("cat-file", "--batch")]
-    assert batch_sizes == [128, 128, 5]  # 260 newer trees plus the forbidden root
-    assert len(calls) < 260
+    assert batch_sizes == [4, 4, 4, 3]  # 14 newer trees plus the forbidden root
+    assert len(calls) < 14
     assert not any(args[0] == "ls-tree" for args, _ in calls)
 
 
 def test_large_audit_releases_memory_and_disables_cache(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(git_ops, "_TREE_BATCH_SIZE", 4)
     git, trees, _ = _graph(tmp_path / "objects")
     parent = None
     manifest = _manifest(
         deny_paths=["docs"],
         allow_paths=["pkg/**", "deep/**", "empty/**", "README.md", "docs"],
     )
-    for i in range(130):
+    for i in range(20):
         parent = git.commit(trees["leaked"], *([parent] if parent else []))
     git.run("update-ref", "refs/heads/main", parent.decode())
     calls = _calls(monkeypatch)
@@ -444,7 +448,7 @@ def test_large_audit_releases_memory_and_disables_cache(tmp_path: Path, monkeypa
     assert any(item["path"] == "docs" for item in result)
     assert any(item["path"] == ".misc" for item in result)
     batches = [data.count(b"\n") for args, data in calls if args[:2] == ("cat-file", "--batch")]
-    assert all(1 <= n <= 128 for n in batches)
-    assert len(calls) < 130
+    assert all(1 <= n <= 4 for n in batches)
+    assert len(calls) < 20
     # The per-request reader is local and not retained on module state.
     assert not hasattr(git_ops, "_TREE_CACHE")
