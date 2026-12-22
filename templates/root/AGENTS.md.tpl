@@ -8,9 +8,12 @@
 
 任务启动、恢复或切换前先读当前进度，其余按任务需要逐层打开。
 
+[daily-skill]: .rtree/.misc/.skill/rtree-workflow/SKILL.md
+
 | 何时读取 | 入口 |
 | --- | --- |
 | 任务启动、恢复或切换前先读，确认当前进度、阶段与阻塞 | [STATE.md](.rtree/STATE.md) |
+| 同任务续接或跨会话交接 | 按 [日常 Skill][daily-skill] 判断最小补读范围；无法定位任务时从目标 [STATE.md](.rtree/STATE.md) 恢复。 |
 | 首次接手或任务跨模块 | [OVERVIEW.md](.rtree/OVERVIEW.md) |
 | 术语或实体边界有歧义 | [CONTEXT.md](.rtree/CONTEXT.md) |
 | 方向或边界取舍前 | [DECISION.md](.rtree/DECISION.md) 与相关 ADR |
