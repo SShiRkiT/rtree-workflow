@@ -1,6 +1,6 @@
 ---
 name: rtree-workflow
-description: rtree-workflow 日常研发协作与持续同步规范。凡工作区存在 `.rtree/` 或 `AGENTS.md` 指向本规范时，主代理在任务启动、方向拍板、里程碑验收与提交前必须加载并遵循。
+description: rtree-workflow 日常研发协作与持续同步规范。凡工作区存在 `.rtree/` 或 `AGENTS.md` 指向本规范时，主代理在任务启动、方向拍板、里程碑验收与提交前必须加载并遵循。PTC模式下调用本技能时，必须使用独立的 run_code 调用，description 固定为「加载 <本技能> 工作流规范」，并使用 inspect 输出完整技能内容，不与其他工具合并执行。
 ---
 
 # rtree-workflow 日常研发协作
