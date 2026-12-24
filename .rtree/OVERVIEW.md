@@ -22,6 +22,7 @@ rtree-workflow 为 Git 项目提供可跨会话恢复的 Agent 编排方式：�
 - [AGENTS.md](<../AGENTS.md>) 和目标项目根入口只保留流程与指向；完整读写矩阵、主从责任和收尾核验由 Skill 统一承载。
 - [ADR-0010](<.decisions-files/0010-context-lifecycle-and-continuity.md>) 界定续接与恢复。[M11 详档](<.state-files/M11-context-continuity/_stage.md>) 记录日常 Skill、模板副本与契约测试的验收依据。
 - [templates/](<../templates/>) 提供入口、`.rtree/` 文档和 Git 双钩子模板；`.rtree/.misc/.skill/` 可随模板复制项目级 Skill，作为本地兜底。
+- CodeGraph MCP 是 rtree 项目的标准代码图谱接入能力；配置示例、项目初始化和索引边界见 [日常 Skill](<../skills/rtree-workflow/SKILL.md>) 与 [ADR-0011](<.decisions-files/0011-codegraph-mcp-integration.md>)。
 - [branch_archive.py](<../src/rtree_workflow/branch_archive.py>) 实现未合并废弃分支的只读预览和计划指纹、附注 Tag 对象构造与身份校验、工作树占用复查和单事务引用更新，并向 `inspect` 提供新版归档与 legacy 归档识别。
 - 内部调研、内部维护说明、内部 Issue 等非公开资产必须且只能放在 [.scratch/](<.scratch/>)。经敏感信息检查的纯文本可跟踪入 `rtree-workflow`。正式状态、ADR、术语和项目规范仍走各自规范路径。
 - 诊断、沙箱和缓存等运行态只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，收尾清理。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等混淆目录和未登记运行态残留均报 error。

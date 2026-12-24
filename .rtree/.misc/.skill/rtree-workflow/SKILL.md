@@ -78,3 +78,10 @@ description: rtree-workflow 日常研发协作与持续同步规范。凡工作�
 - 先提交取消与原因到研发主线可追踪位置并关联 ADR，再预览、确认执行归档，最后运行同步诊断与校验。取消文档不得只留在将被删除的分支。
 - 恢复历史时先确认新方向并登记 ADR，再从归档尖端建立新的短期分支，不改动旧归档；废弃归档引用与附注对象不进公开远端，也不作为发布来源。
 - 归档、热修与门禁操作流程见 `rtree-init` Skill；本地钩子不是权限边界，远端分支与 Tag 保护才是接收侧约束。
+
+## 六、CodeGraph MCP 标准接入
+
+- CodeGraph 是 rtree 项目的标准代码图谱 MCP 能力。安装 CLI 后，在 rtree 项目执行 `codegraph init --local-only` 建立本地索引；DSH 使用 `@deepseek-ai/dsh-mcp-client`、`serverName: codegraph`、`transport: stdio`、`command: codegraph`、`args: ["serve", "--mcp"]`。已有同名 server 时复用，勿添加重复 server。
+- `.codegraph/` 含本地 SQLite 索引和运行态，必须在项目根 `.gitignore` 或 `.git/info/exclude` 加入 `.codegraph/`，不跟踪、不提交到 `rtree-workflow` 或 `repo-publish`；索引每个 worktree 单独初始化，勿让多个 worktree 共用一个可写索引目录。
+- `codegraph.json` 需要时排除 `.rtree/`、`.dsh-orchestrator/`、`.deja/`、虚拟环境及构建目录；默认只使用 `codegraph_explore`，扩大工具集须按宿主授权策略审查。
+- 诊断或重建索引时遵守本节的本地边界；移除 MCP 配置不会自动删除项目索引，删除索引按项目自身操作处理。方向依据见 [ADR-0011](<../.rtree/.decisions-files/0011-codegraph-mcp-integration.md>)。
