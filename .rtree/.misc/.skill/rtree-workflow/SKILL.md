@@ -81,7 +81,6 @@ description: rtree-workflow 日常研发协作与持续同步规范。凡工作�
 
 ## 六、CodeGraph MCP 标准接入
 
-- CodeGraph 是 rtree 项目的标准代码图谱 MCP 能力。安装 CLI 后，在 rtree 项目执行 `codegraph init --local-only` 建立本地索引；DSH 使用 `@deepseek-ai/dsh-mcp-client`、`serverName: codegraph`、`transport: stdio`、`command: codegraph`、`args: ["serve", "--mcp"]`。已有同名 server 时复用，勿添加重复 server。
-- `.codegraph/` 含本地 SQLite 索引和运行态，必须在项目根 `.gitignore` 或 `.git/info/exclude` 加入 `.codegraph/`，不跟踪、不提交到 `rtree-workflow` 或 `repo-publish`；索引每个 worktree 单独初始化，勿让多个 worktree 共用一个可写索引目录。
-- `codegraph.json` 需要时排除 `.rtree/`、`.dsh-orchestrator/`、`.deja/`、虚拟环境及构建目录；默认只使用 `codegraph_explore`，扩大工具集须按宿主授权策略审查。
-- 诊断或重建索引时遵守本节的本地边界；移除 MCP 配置不会自动删除项目索引，删除索引按项目自身操作处理。方向依据见 [ADR-0011](<../.rtree/.decisions-files/0011-codegraph-mcp-integration.md>)。
+- CodeGraph MCP 默认只暴露 `codegraph_explore`：用自然语言或符号、文件名提问，获取相关源码、调用路径和影响范围；代码理解、跨模块调用追踪及编辑前影响分析优先使用它。
+- 另有七个可选工具：`codegraph_node`（符号源码/文件内容）、`codegraph_search`（符号位置）、`codegraph_callers` / `codegraph_callees`（调用关系）、`codegraph_impact`（变更影响）、`codegraph_files`（索引文件结构）、`codegraph_status`（索引状态与统计）。在 MCP server 环境变量 `CODEGRAPH_MCP_TOOLS` 中用逗号分隔的短名启用，例如 `explore,node,search,callers,callees,impact,files,status`；该值是工具 allowlist，会替换默认工具集。按任务需要选择工具，不要求每次任务都调用。
+- CodeGraph MCP 通过 `@deepseek-ai/dsh-mcp-client` 以 stdio 启动：`serverName: codegraph`、`command: codegraph`、`args: ["serve", "--mcp"]`。已有同名 server 时复用；启用可选工具时，将 `CODEGRAPH_MCP_TOOLS` 加到该 server 的 `env`。完整决策见 [ADR-0011](<../.rtree/.decisions-files/0011-codegraph-mcp-integration.md>)。

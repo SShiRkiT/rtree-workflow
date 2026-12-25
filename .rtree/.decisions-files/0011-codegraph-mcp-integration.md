@@ -12,10 +12,10 @@ CodeGraph 提供项目代码图谱查询 MCP，可减少跨模块结构问题的
 ## 决策
 
 1. 将 CodeGraph 纳入 rtree 规范和模板配置示例，作为项目的标准 MCP 能力；不把 CodeGraph 实现复制进 rtree_workflow。
-2. DSH 配置使用一个 @deepseek-ai/dsh-mcp-client 行：serverName: codegraph、transport: stdio、command: codegraph、args: [serve, --mcp]。已有同名 server 时复用该配置，避免重复注册。
+2. DSH 配置使用一个 `@deepseek-ai/dsh-mcp-client` 行：`serverName: codegraph`、`transport: stdio`、`command: codegraph`、`args: ["serve", "--mcp"]`。已有同名 server 时复用该配置，避免重复注册。
 3. 按 rtree 初始化项目后执行 codegraph init --local-only 创建本地索引；.codegraph/ 是本地生成物，保持忽略，不纳入发布树。每个 worktree 独立初始化索引。
-4. 需要 codegraph.json 时显式排除 .rtree/、.dsh-orchestrator/、.deja/、虚拟环境及构建目录；默认仅开放 codegraph_explore，扩大工具集须按宿主授权规则审查。
-5. 接入指引、MCP 配置示例和 .codegraph/ 忽略规则纳入 rtree 模板与日常 Skill；不修改 Python MCP 接口实现。现有 deny_paths 与工作区卫生规则继续作为发布边界。
+4. MCP 默认暴露 `codegraph_explore`；额外工具通过 `CODEGRAPH_MCP_TOOLS` allowlist 按需启用，并遵循宿主授权规则。CodeGraph 配置范围应排除 `.rtree/`、`.dsh-orchestrator/`、`.deja/`、虚拟环境及构建目录。
+5. 接入指引与 MCP 配置示例纳入 rtree 模板和日常 Skill；`.codegraph/` 在项目根忽略，并由 `publish_policy` 硬拒绝规则阻止进入 `repo-publish`。不修改 Python MCP 接口实现。
 
 ## 影响与回退
 

@@ -1,8 +1,19 @@
 {
   "mcpServers": {
+    "codegraph": {
+      "command": "codegraph",
+      "args": [
+        "serve",
+        "--mcp"
+      ]
+    },
     "rtree-workflow": {
       "command": "python",
-      "args": ["-m", "rtree_workflow", "mcp"],
+      "args": [
+        "-m",
+        "rtree_workflow",
+        "mcp"
+      ],
       "env": {
         "PYTHONPATH": "/absolute/path/to/rtree-workflow/src"
       }

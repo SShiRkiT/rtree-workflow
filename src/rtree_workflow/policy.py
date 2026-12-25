@@ -19,7 +19,7 @@ from .models import WorkflowError
 POLICY_TEMPLATE_VERSION = "2.1.0"
 _HISTORY_BASELINE_PATTERN = re.compile(r"[0-9a-fA-F]{40}")
 
-_DEFAULT_DENY_PATHS = ("docs/zh/**",)
+_DEFAULT_DENY_PATHS = ("docs/zh/**", ".codegraph/**")
 _HARD_FORBIDDEN_ROOT_ENTRIES = (
     ".scratch",
     ".state-files",
@@ -29,7 +29,7 @@ _HARD_FORBIDDEN_ROOT_ENTRIES = (
     ".dsh-isolated",
     ".agents",
 )
-_EXEMPT_ROOT_ENTRIES = frozenset({".git", ".rtree"})
+_EXEMPT_ROOT_ENTRIES = frozenset({".codegraph", ".git", ".rtree"})
 
 
 def default_sections() -> dict[str, dict[str, object]]:
@@ -210,7 +210,7 @@ def audit_paths(
     validate_manifest(manifest)
     publish_policy = manifest["publish_policy"]
     hygiene = manifest["workspace_hygiene"]
-    deny_paths = publish_policy["deny_paths"]
+    deny_paths = (*publish_policy["deny_paths"], ".codegraph/**")
     allow_paths = publish_policy.get("allow_paths")
     forbidden = set(hygiene["forbidden_root_entries"])
     violations: list[dict] = []

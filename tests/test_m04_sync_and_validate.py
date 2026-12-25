@@ -302,3 +302,64 @@ def test_upgrade_adds_missing_skill_and_preserves_custom_agents_section(
     assert upgraded.endswith(custom)
     assert rtree_validate(tmp_path)["ok"]
     assert rtree_upgrade(tmp_path, upgrade_root_agents=True)["changed"] == []
+
+
+def test_upgrade_adds_codegraph_block_to_existing_agents(tmp_path: Path) -> None:
+    applied = rtree_apply(tmp_path, init_git=False)
+    assert applied["ok"], applied
+    agents = tmp_path / "AGENTS.md"
+    current = agents.read_text(encoding="utf-8")
+    marker = "<!-- codegraph-begin -->"
+    old_text = current[:current.index(marker)].rstrip() + "\n"
+    agents.write_text(old_text + "\n## Project rules\n\nKeep this.\n", encoding="utf-8")
+    original = agents.read_bytes()
+
+    preview = rtree_upgrade(tmp_path, dry_run=True, upgrade_root_agents=True)
+    assert preview["ok"], preview
+    assert "AGENTS.md" in preview["proposed"]
+    assert agents.read_bytes() == original
+
+    result = rtree_upgrade(tmp_path, upgrade_root_agents=True)
+    assert result["ok"], result
+    upgraded = agents.read_text(encoding="utf-8")
+    assert upgraded.count(marker) == 1
+    assert "`codegraph_explore`" in upgraded
+    assert "Keep this." in upgraded
+    assert rtree_upgrade(tmp_path, upgrade_root_agents=True)["changed"] == []
+
+
+def test_upgrade_syncs_codegraph_block_crlf_fenced_and_unclosed(tmp_path: Path) -> None:
+    from rtree_workflow import _markdown
+
+    canonical = (_TEMPLATES / "root/AGENTS.md.tpl").read_text(encoding="utf-8")
+    base = (
+        "# Title\r\n\r\n"
+        "| 项目专属 | [`.rtree/.misc/`](.rtree/.misc/) | 按需 |\r\n\r\n"
+    )
+    fenced_only = (
+        base + "```markdown\r\n"
+        "<!-- codegraph-begin -->\r\nexample\r\n<!-- codegraph-end -->\r\n"
+        "```\r\n\r\n## Custom\r\nKeep.\r\n"
+    )
+    added = _markdown.upgrade_agents(fenced_only, canonical)
+    assert "\n" not in added.replace("\r\n", "")
+    assert added.count("```markdown\r\n<!-- codegraph-begin -->\r\nexample") == 1
+    assert added.count("<!-- codegraph-begin -->") == 2
+    assert "`codegraph_explore`" in added
+    assert added.rstrip("\r\n").endswith("<!-- codegraph-end -->")
+    assert _markdown.upgrade_agents(added, canonical) == added
+
+    outdated = (
+        base +
+        "<!-- codegraph-begin -->\r\nold body\r\n<!-- codegraph-end -->\r\n\r\n"
+        "## Custom\r\nKeep.\r\n"
+    )
+    updated = _markdown.upgrade_agents(outdated, canonical)
+    assert "\n" not in updated.replace("\r\n", "")
+    assert "old body" not in updated
+    assert "`codegraph_explore`" in updated
+    assert "## Custom\r\nKeep.\r\n" in updated
+    assert _markdown.upgrade_agents(updated, canonical) == updated
+
+    unclosed = base + "<!-- codegraph-begin -->\r\nuser text\r\n"
+    assert _markdown.upgrade_agents(unclosed, canonical) == unclosed

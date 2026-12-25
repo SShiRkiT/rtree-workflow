@@ -31,6 +31,7 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 | `rtree_archive_branch` | `branch`、`merge_commit`：必填字符串；`confirmed`：布尔值，默认 `false` | 仅用于已合回分支：人工确认后在合回提交上打 `archive/<branch>` Tag 并原子删除本地短期分支。 |
 | `rtree_abandon_branch` | `branch`、`reason`：必填字符串；`confirmed`：布尔值，默认 `false`；`superseded_by`：可选字符串；`confirm_token`：可选字符串 | 仅用于未合并的废弃短期分支：默认只读预览并返回 `confirm_token`；正式执行要求 `confirmed=true` 且令牌与当前计划相符，成功后创建 `refs/tags/archive/abandoned/<branch>/<完整tip_oid>` 附注 Tag 并删除分支。 |
 | `rtree_sync_check` | 无 | 只读诊断工作区差异与工作流文档同步情况，不修改文件。 |
+| `codegraph_explore` | CodeGraph MCP 提供的可选查询参数 | 用自然语言或符号、文件名查询相关源码、调用路径和影响范围；适合代码理解、跨模块调用追踪及编辑前影响分析。MCP 默认仅暴露此工具，按任务需要使用。 |
 
 ## 双常驻分支
 
@@ -54,7 +55,7 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 1. 调 `rtree_validate(path)`，区分拓扑、隔离规则、工作区卫生、钩子、指纹、行数和断链等问题。仅要求校验时到此为止。
 2. 调 `rtree_upgrade(path, dry_run=true, upgrade_root_agents=true)`，检查计划更新的钩子、清单和根入口受管内容，展示保留和冲突项。旧分支或受管范围不明时停止核实。
 3. 用户确认后以 `dry_run=false, upgrade_root_agents=true` 执行升级，由工具安装或刷新双钩子。检查返回结果和目标仓库的配置。
-4. 在目标项目的 `.rtree/.manifest.json` 配置 `publish_policy` 与 `workspace_hygiene`，保留其他清单字段。模板版本为 `2.1.0`，Git 模型仍是 `v2`。新版 `publish_policy.deny_paths` 必填，`allow_paths` 可省略。`workspace_hygiene` 提供 `forbidden_root_entries` 和 `registered_root_entries`。内置硬禁根无法被项目配置覆盖。`docs/zh/**` 只是可配置的路径示例。
+4. 在目标项目的 `.rtree/.manifest.json` 配置 `publish_policy` 与 `workspace_hygiene`，保留其他清单字段。模板版本为 `2.1.0`，Git 模型仍是 `v2`。新版 `publish_policy.deny_paths` 必填，`allow_paths` 可省略。`workspace_hygiene` 提供 `forbidden_root_entries` 和 `registered_root_entries`。`.codegraph/**` 是不可由项目配置覆盖的发布硬拒绝路径；`docs/zh/**` 是可配置的路径示例。
 5. 重新调用 `rtree_validate(path)`。门禁通过后调用 `rtree_publish(path, dry_run=true)` 验证完整发布树，按 E 继续。遇到旧公开历史阻塞时按下节处理，其余失败按诊断修复。
 
 ### 已接管项目的公开历史基线

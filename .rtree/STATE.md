@@ -13,7 +13,7 @@
 - `[x]` **M09：STATE.md 当前研发焦点去冗余规则与温和提醒**｜[阶段详档](<.state-files/M09-state-focus-dedup/_stage.md>)
 - `[x]` **M10：校验性能优化**｜同目标加速 11.61 倍；初跑 442 通过、3 失败、1 跳过，定向复验 4 通过；静态工具缺失未验｜[阶段详档](<.state-files/M10-validate-performance/_stage.md>)
 - `[x]` **M11：研发上下文生命周期与跨会话续接**｜A–E 已合回母库；定向回归 38 项通过，全量中途终止｜[阶段详档](<.state-files/M11-context-continuity/_stage.md>)
-- `[x]` **CodeGraph MCP 标准接入**｜ADR-0011、日常 Skill、MCP 示例与本地索引边界已登记；不改 Python MCP 实现｜[阶段详档](<.state-files/M12-codegraph/_stage.md>)
+- `[x]` **CodeGraph MCP 标准接入**｜Skill、发布硬拒绝及 `AGENTS.md` 受管段升级已交付；定向回归 7 项通过｜[阶段详档](<.state-files/M12-codegraph/_stage.md>)
 
 ## 基线与下一步
 

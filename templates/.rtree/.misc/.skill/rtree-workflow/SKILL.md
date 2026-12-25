@@ -78,3 +78,9 @@ description: rtree-workflow 日常研发协作与持续同步规范。凡工作�
 - 先提交取消与原因到研发主线可追踪位置并关联 ADR，再预览、确认执行归档，最后运行同步诊断与校验。取消文档不得只留在将被删除的分支。
 - 恢复历史时先确认新方向并登记 ADR，再从归档尖端建立新的短期分支，不改动旧归档；废弃归档引用与附注对象不进公开远端，也不作为发布来源。
 - 归档、热修与门禁操作流程见 `rtree-init` Skill；本地钩子不是权限边界，远端分支与 Tag 保护才是接收侧约束。
+
+## 六、CodeGraph MCP 标准接入
+
+- CodeGraph MCP 默认只暴露 `codegraph_explore`：用自然语言或符号、文件名提问，获取相关源码、调用路径和影响范围；代码理解、跨模块调用追踪及编辑前影响分析优先使用它。
+- 另有七个可选工具：`codegraph_node`（符号源码/文件内容）、`codegraph_search`（符号位置）、`codegraph_callers` / `codegraph_callees`（调用关系）、`codegraph_impact`（变更影响）、`codegraph_files`（索引文件结构）、`codegraph_status`（索引状态与统计）。在 MCP server 环境变量 `CODEGRAPH_MCP_TOOLS` 中用逗号分隔的短名启用，例如 `explore,node,search,callers,callees,impact,files,status`；该值是工具 allowlist，会替换默认工具集。按任务需要选择工具，不要求每次任务都调用。
+- CodeGraph MCP 通过 `@deepseek-ai/dsh-mcp-client` 以 stdio 启动：`serverName: codegraph`、`command: codegraph`、`args: ["serve", "--mcp"]`。已有同名 server 时复用；启用可选工具时，将 `CODEGRAPH_MCP_TOOLS` 加到该 server 的 `env`。完整决策见 [ADR-0011](<../.rtree/.decisions-files/0011-codegraph-mcp-integration.md>)。

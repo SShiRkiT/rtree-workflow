@@ -110,6 +110,10 @@ class TemplatesV2Tests(unittest.TestCase):
             "内部调研、内部维护说明、内部 Issue 等非公开资产",
             "rtree_publish(dry_run=true)", "完整树路径清单、违规、文件数与增删改",
             ".rtree/.scratch/.tmp/", "未登记运行态残留均为 error",
+            "<!-- codegraph-begin -->", "`codegraph_explore`",
+            'codegraph explore "<symbol names or question>"`',
+            "If there is no `.codegraph/` directory, do `codegraph init`.",
+            "<!-- codegraph-end -->",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.canonical)
