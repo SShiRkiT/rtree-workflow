@@ -14,6 +14,7 @@
 - `[x]` **M10：校验性能优化**｜同目标加速 11.61 倍；初跑 442 通过、3 失败、1 跳过，定向复验 4 通过；静态工具缺失未验｜[阶段详档](<.state-files/M10-validate-performance/_stage.md>)
 - `[x]` **M11：研发上下文生命周期与跨会话续接**｜A–E 已合回母库；定向回归 38 项通过，全量中途终止｜[阶段详档](<.state-files/M11-context-continuity/_stage.md>)
 - `[x]` **CodeGraph MCP 标准接入**｜Skill、发布硬拒绝及 `AGENTS.md` 受管段升级已交付；定向回归 7 项通过｜[阶段详档](<.state-files/M12-codegraph/_stage.md>)
+- `[x]` **M13：自定义纯净发布提交消息与预演线索**｜核心实现已合回；定向 14 通过，worktree 全量 159 通过、1 跳过；阶段 4 终验待补记｜[阶段详档](<.state-files/M13-custom-publish-message/_stage.md>)
 
 ## 基线与下一步
 
@@ -21,5 +22,6 @@
 - **测试精简（2026-12-22）：** 删除 21 个重型 Git 防御测试文件，剩余 150 项；全量 149 通过、1 跳过，93.15 秒。
 - **Skill 描述更新（2026-12-23）：** 三份副本补充 PTC 模式调用约束，字节一致；相关回归 34 项通过。
 - **CodeGraph 接入（2026-12-24）：** 纳入 rtree 标准接入规范、DSH MCP 示例与本地索引边界；Python MCP 实现保持不变。
+- **M13 发布消息规范（2026-12-25）：** 回退基线 `1f5105007a2c5bf88f43b9facef731c1191da0ce`，核心实现合回 `fec41c79667a323d4276d7c4ef57e00f59931703`；新增 `message`、`pending_commits`、`message_warnings` 与 `Rtree-Source` Trailer，修订 ADR-0005/ADR-0006，待阶段 4 终验与真实 `dry_run` 预演补记。
 - **发版记录**　`v2.3.2` 已通过真实 MCP 纯净发布至本地 `repo-publish`（`6df40fa4384e87e7665a9489a71ac78b5550d5da`）；轻量标签 `v2.3.2` 与该分支同指此提交，`release-base/v2.3.2` 与研发基线同指 `10c7ec1761e1c261c35b5b3711b7717de9998042`。远端状态以远端实际引用为准。
 - **发版记录**　`v2.2.0` 纳入 M04 本地模型排除及 M05 发布策略。版本来源、纯净发布和远端核验以 [M05 验收记录](<.state-files/M05-publish-policy/_stage.md>) 及对应 Git 引用为准。

@@ -27,7 +27,7 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 | `rtree_validate` | `diff`：可选布尔值，默认 `false` | 只读检查分支拓扑、纯净发布隔离和工作流门禁；`diff=true` 附带同步诊断，无隐式修复。 |
 | `rtree_upgrade` | `dry_run`、`upgrade_root_agents`：布尔值，默认均为 `false` | 预览或更新受管钩子和指纹，可选更新根入口受管内容。 |
 | `rtree_snapshot` | `message`：非空字符串，默认 `chore(rtree): snapshot workflow metadata` | 兼容入口，不作为 v2 初始化、日常研发留痕或纯净发布步骤。 |
-| `rtree_publish` | `source`、`version`、`upstream_commit`：可选字符串；`strategy`：`ff_only`（默认）或 `allow_clean_merge`；`dry_run`：布尔值，默认 `false` | 免切分支生成纯净发布提交，可成对打版本 Tag 或接纳纯净上游历史；不推送。 |
+| `rtree_publish` | `source`、`version`、`upstream_commit`、`message`：可选字符串（`message` 在 `dry_run=false` 时必填，支持 Conventional Commits 多行格式）；`strategy`：`ff_only`（默认）或 `allow_clean_merge`；`dry_run`：布尔值，默认 `false` | 免切分支生成纯净发布提交，正文末尾自动附 `Rtree-Source` Trailer；可成对打版本 Tag 或接纳纯净上游历史，不推送。 |
 | `rtree_archive_branch` | `branch`、`merge_commit`：必填字符串；`confirmed`：布尔值，默认 `false` | 仅用于已合回分支：人工确认后在合回提交上打 `archive/<branch>` Tag 并原子删除本地短期分支。 |
 | `rtree_abandon_branch` | `branch`、`reason`：必填字符串；`confirmed`：布尔值，默认 `false`；`superseded_by`：可选字符串；`confirm_token`：可选字符串 | 仅用于未合并的废弃短期分支：默认只读预览并返回 `confirm_token`；正式执行要求 `confirmed=true` 且令牌与当前计划相符，成功后创建 `refs/tags/archive/abandoned/<branch>/<完整tip_oid>` 附注 Tag 并删除分支。 |
 | `rtree_sync_check` | 无 | 只读诊断工作区差异与工作流文档同步情况，不修改文件。 |
@@ -95,7 +95,7 @@ description: 初始化、接管、校验或升级目标项目的 rtree 工作流
 
 ## E. 纯净发布、热修与防误推
 
-1. 对外交付必须调用 `rtree_publish`，禁止直接将 `rtree-workflow` 合并入 `repo-publish` 或对外 `main`。每次先用 `dry_run=true` 核对已提交的来源、完整发布树路径清单、违规、文件数、增删改、父提交和拟打 Tag。审阅允许路径里的正文。取得当次审批后，才以相同来源、策略和版本执行写入并核对结果。输入变动时重新预演和审批。
+1. 对外交付必须调用 `rtree_publish`，禁止直接将 `rtree-workflow` 合并入 `repo-publish` 或对外 `main`。每次先用 `dry_run=true` 核对已提交的来源、完整发布树路径清单、违规、文件数、增删改、父提交、拟打 Tag 及 `pending_commits`；据此撰写面向公开读者的语义化 `message`（如 `feat:`、`fix:`、`bugfix:`），连同 `message` 预览与 `message_warnings`（如有）及允许路径正文审阅结果一并呈报审批。取得当次审批后，才以相同参数（含 `message`）执行 `dry_run=false` 写入并核对结果。输入变动时重新预演和审批。
 2. 纯净发布只复制树，不复制归档引用：`archive/*`、`archive/abandoned/*` 与 `release-base/*` 都不会被带到发布线。废弃归档引用及其附注 Tag 对象不能作为 `source` 或 `upstream_commit`；旧纯净树与父史约束保持不变，出现此类来源即视为错误并停止。
 3. 默认从 `rtree-workflow` 发布。上游更新先由研发主线吸收并验收；`ff_only` 遇到发布线与上游分叉时停止。确认上游历史纯净且已被研发源吸收后，才用 `upstream_commit` 和 `strategy="allow_clean_merge"` 走纯净合并，不得强推绕过。
 4. 正式发版传入 `version="vX.Y.Z"`，将 `vX.Y.Z` 打在 `repo-publish` 的纯净提交，将 `release-base/vX.Y.Z` 打在实际研发源。热修从对应 `release-base/*` 切出 `hotfix/*`，验收后指定该热修源发布补丁，再合回研发主线并按 D.1 归档。

@@ -69,7 +69,7 @@ description: rtree-workflow 日常研发协作与持续同步规范。凡工作�
 
 - 内部调研、内部维护说明、内部 Issue 等非公开资产必须且只能放 `.rtree/.scratch/`。经过敏感信息检查的纯文本可以跟踪入 `rtree-workflow`。正式项目状态、ADR、术语、研发概览和项目专属流程继续使用各自的规范路径。
 - 诊断、沙箱、缓存等运行态只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，任务结束时清理。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等混淆目录和未登记的运行态残留均报 error。
-- 每次正式发布前调用 `rtree_publish(dry_run=true)`，核对完整发布树的路径清单、违规、文件数、增删改及来源提交。依据相应预演取得审批后才写入发布引用。发布策略校验路径，允许路径内的正文仍由人工判定是否可公开。完整流程见 `rtree-init` Skill。
+- 每次正式发布前调用 `rtree_publish(dry_run=true)`，核对完整发布树的路径清单、违规、文件数、增删改及来源提交；根据 `pending_commits` 撰写面向公开读者的语义化 `message` 并复核 `message_warnings`，正式发布必传非空 `message`。依据相应预演取得审批后才写入发布引用。发布策略校验路径，允许路径内的正文仍由人工判定是否可公开。完整流程见 `rtree-init` Skill。
 
 ## 五、取消状态与废弃归档
 

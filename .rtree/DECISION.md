@@ -15,5 +15,6 @@
 | [ADR-0009](<.decisions-files/0009-abandoned-branch-archive.md>)：未合并废弃分支归档 | 已接受（Accepted），M07 已落地并通过工程终验 | 预览并确认计划后，以私有附注 Tag 和原子引用事务保留废弃尖端。 | 直接删除仍有未合入提交的分支，或将废弃分支并入研发主线。 |
 | [ADR-0010](<.decisions-files/0010-context-lifecycle-and-continuity.md>)：研发上下文生命周期与跨会话续接 | 已接受（Accepted），M11 已落实到母库规范、模板与契约测试 | 压缩不自动等于任务重启；按事件矩阵取最小动作与失效范围，摘要只留执行位置与证据索引，持久事实写回 `.rtree/` 详档与 ADR。 | 200K 出站保护；压缩经济性统计；改 Python 引擎与 MCP 接口；常驻状态文件；强制 YAML 校验；把摘要当事实库。 |
 | [ADR-0011](<.decisions-files/0011-codegraph-mcp-integration.md>)：CodeGraph MCP 标准接入 | 已接受（Accepted） | 在 rtree 规范与 MCP 示例中提供 CodeGraph 接入；默认只暴露 explore，索引不进入纯净发布，不改 Python MCP 实现。 | 将图谱数据库纳入共享资产，或把 CodeGraph 实现嵌入 Python MCP 服务。 |
+| [ADR-0012](<.decisions-files/0012-custom-publish-message.md>)：自定义纯净发布提交消息与预演线索 | 已接受（Accepted）；修订 ADR-0005、ADR-0006 | 正式发布必填语义化 `message`；预演可省并返回 `pending_commits` 与 `message_warnings`；自动附 `Rtree-Source` Trailer；字节预算保持 `<150`，标点正则上限微调至 `180`。 | 沿用默认占位标题；引擎自动拼接内部提交消息；删减 Schema 类型凑计数；卫生检查硬拦截。 |
 
 方向变更时新增 ADR；若替代已有方向，在此标注替代关系，并保留原决策以供追溯。基线只引用已核验的 Git 提交。
