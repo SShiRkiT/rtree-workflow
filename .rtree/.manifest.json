@@ -19,7 +19,7 @@
   "template_version": "2.1.0",
   "templates_sha256": {
     ".rtree/.decisions-files/0000-adr-template.md": "8b76942b5764869ebff3b7efcd796a888c2db226453aed4c915f8a92b4153b06",
-    ".rtree/.misc/.skill/rtree-workflow/SKILL.md": "aa76b0d45e76c55d04990b8d1c86206459d51b34ff0c4390acfdf6a5b5056f71",
+    ".rtree/.misc/.skill/rtree-workflow/SKILL.md": "2e509acca2514d6a2b6f9bdcce08307ec4b1a2d6dfd9908a5c7718de38973092",
     ".rtree/.scratch/.gitignore": "60ff3e79d8e3d025d71337ade07cc29d4dcc064b0a3713e3d6c9f60cd723db5c",
     ".rtree/.state-files/M01-foundation/01-feature-template.md": "0f839686bd6fdf91f05cee67b4334bf9b4ab90a792dc368826352ef6266a3baa",
     ".rtree/.state-files/M01-foundation/_stage.md": "5780d77f5933ee283a4f8efa94f0b7b8d80255bf9aa9c5cfc4ccf03be0595f20",
