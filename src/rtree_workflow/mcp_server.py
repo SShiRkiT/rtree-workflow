@@ -111,6 +111,7 @@ _TOOLS = {
         "纯净发布。",
         {
             "path": _PATH,
+            "message": {"type": "string"},
             "source": {"type": "string"},
             "version": {"type": "string"},
             "upstream_commit": {"type": "string"},

@@ -54,7 +54,7 @@
 | `validate` | `rtree_validate` | 只读校验工作区卫生、分支拓扑、发布策略、钩子、模板指纹和文档门禁。 |
 | `upgrade` | `rtree_upgrade` | 预览或升级受管钩子、清单与模板资产，可选迁移根入口。 |
 | `snapshot` | `rtree_snapshot` | 兼容入口：免切分支或按当前研发分支提交元数据快照（不作发布用途）。 |
-| `publish` | `rtree_publish` | 免切分支从研发主线或授权热修源生成 `repo-publish` 纯净提交与成对版本 Tag。 |
+| `publish` | `rtree_publish` | 免切分支从研发主线或授权热修源生成 `repo-publish` 纯净提交与成对版本 Tag；正式发布必传语义化 `message`（CLI `--message`/`-m`），自动在正文末尾保留 `Rtree-Source` Trailer。 |
 | `archive-branch` | `rtree_archive_branch` | 经人工确认后，在合回提交打 `archive/<branch>` Tag 并原子删除已合回的本地短期分支。 |
 | `abandon-branch` | `rtree_abandon_branch` | 经预览与人工确认后，为未合入的废弃分支创建 `refs/tags/archive/abandoned/<branch>/<完整tip_oid>` 附注 Tag 并原子删除该分支。 |
 | `sync-check` | `rtree_sync_check` | 只读诊断工作区变更与 `.rtree/` 文档同步情况，不做修复。 |
@@ -97,8 +97,8 @@ rtree-workflow abandon-branch <path> --branch feat/legacy --reason "方案被 AD
 2. 调 `rtree_upgrade(path, dry_run=true, upgrade_root_agents=true)`，审阅将安装或刷新的双钩子、清单与根入口变更，取得维护者确认。存量规则冲突交给维护者处理。
 3. 用 `rtree_upgrade(path, dry_run=false, upgrade_root_agents=true)` 应用预览。由这一步安装或刷新 `pre-merge-commit` 与 `pre-push`，核对返回结果。
 4. 在目标项目的 `.rtree/.manifest.json` 配置项目策略，保留其他清单字段。`template_version` 为 `2.1.0`，`git_model` 为 `v2`。`publish_policy.deny_paths` 必填，默认示例 `docs/zh/**` 可按项目替换。`allow_paths` 可省略，配置后只有命中允许列表且未被拒绝规则拦截的路径才能通过审计。用 `workspace_hygiene.forbidden_root_entries` 补充禁用根条目，并在 `workspace_hygiene.registered_root_entries` 登记项目确需的根条目。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等内置硬禁目录始终报错，未登记的运行态残留也报错。诊断、沙箱和缓存只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，任务结束时清理。
-5. 再调 `rtree_validate(path)`，通过后将核准的项目变更提交到研发来源。每次发布前调 `rtree_publish(path, dry_run=true)`，按实际发版需要传入现有的 `source`、`version` 或上游参数。核对来源提交、完整发布树路径清单、违规、文件数、增删改、父提交以及拟发布 Tag。审阅允许路径内的正文，路径策略无法判定任意文本是否私密。
-6. 依据当次预演取得正式发布审批后，以相同参数改用 `dry_run=false`。输入、来源或发布基线变化时重新预演与审批。显式推送对外分支和经批准的版本 Tag。
+5. 再调 `rtree_validate(path)`，通过后将核准的项目变更提交到研发来源。每次发布前调 `rtree_publish(path, dry_run=true)`（可省略 `message`），按实际发版需要传入现有的 `source`、`version` 或上游参数。核对来源提交、完整发布树路径清单、违规、文件数、增删改、父提交、拟发布 Tag 以及预演返回的 `pending_commits`，据此撰写面向公开读者的语义化 `message` 并复核非阻塞的 `message_warnings`（首行长度、Conventional Commits 格式与内部敏感词提醒）；提交正文末尾会自动追加或保留 `Rtree-Source` Trailer。审阅允许路径内的正文，路径策略无法判定任意文本是否私密。
+6. 依据当次预演取得正式发布审批后，以相同参数并传入经审批的非空 `message` 改用 `dry_run=false`。输入、来源、发布基线或提交消息变化时重新预演与审批。显式推送对外分支和经批准的版本 Tag。
 
 本地钩子用于防误操作。公开远端启用分支和 Tag 保护，使用 PR 之外的可信策略和固定版本审计器，将结果设为 required checks。CI 会把实际事件引用名传入 `--ref-name`，并继续使用外置受信策略与固定审计器；推送完成后 CI 只能发现违规，真正阻止接收的是远端分支与 Tag 保护。配置示例见 `examples/ci/`。
 

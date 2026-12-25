@@ -11,6 +11,7 @@ Desktop.ini
 *~
 
 # Python 虚拟环境、字节码、构建产物和工具缓存。
+.codegraph/
 __pycache__/
 *.py[cod]
 *.egg-info/

@@ -29,7 +29,7 @@ def test_default_sections_are_independent_and_include_default_deny() -> None:
     first["publish_policy"]["deny_paths"].append("private/**")
     first["workspace_hygiene"]["registered_root_entries"].append(".worktrees")
 
-    assert second["publish_policy"]["deny_paths"] == ["docs/zh/**"]
+    assert second["publish_policy"]["deny_paths"] == ["docs/zh/**", ".codegraph/**"]
     assert second["workspace_hygiene"]["registered_root_entries"] == []
     assert "docs/adr/0001.md" not in policy.audit_paths(second_manifest(), ["docs/adr/0001.md"])
     assert "lib/core.py" not in policy.audit_paths(second_manifest(), ["lib/core.py"])
@@ -106,6 +106,20 @@ def test_validate_manifest_rejects_weaker_hygiene_and_bad_globs() -> None:
         policy.validate_manifest(manifest)
 
 
+def test_codegraph_is_denied_even_when_project_policy_is_empty() -> None:
+    manifest = _manifest(
+        publish_policy={"deny_paths": [], "allow_paths": ["**"]},
+    )
+    violations = policy.audit_paths(
+        manifest, [".codegraph/index.db", ".codegraph/cache/nodes.json"]
+    )
+
+    assert [(item["path"], item["rule"]) for item in violations] == [
+        (".codegraph/index.db", ".codegraph/**"),
+        (".codegraph/cache/nodes.json", ".codegraph/**"),
+    ]
+
+
 def test_audit_paths_uses_segment_globs_and_deny_precedence() -> None:
     manifest = _manifest(
         publish_policy={
@@ -152,6 +166,7 @@ def test_scan_root_ignores_git_exemptions_and_gitignore(tmp_path: Path) -> None:
     (tmp_path / ".git").mkdir()
     (tmp_path / ".gitignore").write_text("cache/\n", encoding="utf-8")
     (tmp_path / ".rtree").mkdir()
+    (tmp_path / ".codegraph").mkdir()
     (tmp_path / ".scratch").mkdir()
     (tmp_path / ".ignored-runtime").mkdir()
     (tmp_path / "cache").mkdir()
@@ -169,6 +184,7 @@ def test_scan_root_ignores_git_exemptions_and_gitignore(tmp_path: Path) -> None:
     assert ("cache", "registered_root_entries") in paths_and_rules
     assert all(not item["path"].startswith(".git") for item in violations)
     assert all(not item["path"].startswith(".rtree") for item in violations)
+    assert all(item["path"] != ".codegraph" for item in violations)
     assert all(item["path"] != "src/main.py" for item in violations)
 
 

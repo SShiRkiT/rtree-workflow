@@ -51,11 +51,15 @@ def test_skill_copies_and_state_template_encode_focus_dedup_rules() -> None:
     dod_section = skill_text.split("## 三、主从职责与收尾核验（DoD）", 1)[1].split(
         "## 四、", 1
     )[0]
-    for section in (write_section, dod_section):
-        assert "## 1. 当前研发焦点（Current Focus）" in section
-        assert "当前无进行中节点" in section
-        assert "## 3. 阶段进度总览" in section
-        assert "## 5. 最近更新" in section
+    for rule in (
+        "## 1. 当前研发焦点（Current Focus）", "当前无进行中节点",
+        "## 3. 阶段进度总览", "## 5. 最近更新", "当前焦点",
+        "仅允许记录进行中", "阻塞中的活跃节点", "验收完成（`[x]`）",
+        "发版完成", "已取消（`[-]`）", "移出",
+    ):
+        assert rule in write_section
+    assert "第二节 `STATE.md` 去冗余规则" in dod_section
+    assert "核验焦点" in dod_section
     assert "90 行上限" in write_section
 
     tpl_bytes = _STATE_TPL.read_bytes()
@@ -65,6 +69,10 @@ def test_skill_copies_and_state_template_encode_focus_dedup_rules() -> None:
     assert "当前无进行中节点" in tpl_text
     assert "## 5. 最近更新（Recent Updates）" in tpl_text
     assert len(tpl_text.splitlines()) <= 90
+    for text in (write_section, tpl_text):
+        assert "至少两期的已完成阶段" in text
+        assert "每连续五个" in text
+        assert "保留各阶段详档链接" in text
 
 
 def test_fresh_apply_renders_state_template_with_zero_focus_warnings(

@@ -69,6 +69,10 @@ class ProtocolTests(unittest.TestCase):
                          ["path"])
         self.assertEqual(tools["rtree_publish"]["inputSchema"]["required"],
                          ["path"])
+        self.assertIn(
+            "message",
+            tools["rtree_publish"]["inputSchema"]["properties"],
+        )
         self.assertEqual(
             tools["rtree_archive_branch"]["inputSchema"]["required"],
             ["path", "branch", "merge_commit"],
@@ -91,9 +95,10 @@ class ProtocolTests(unittest.TestCase):
                          sync["structuredContent"])
 
     def _assert_token_budget(self, text: str) -> None:
+        # ADR-0012：rtree_publish 新增 message 参数带来额外 JSON 标点开销。
         self.assertLess(len(re.findall(
             r"[A-Za-z0-9_]+|[\u4e00-\u9fff]|[^\sA-Za-z0-9_\u4e00-\u9fff]", text,
-        )), 150)
+        )), 180)
         self.assertLess(len(text.encode("utf-8")) // 3, 150)
 
     def test_mcp_wire_descriptors_and_instructions_fit_token_budget(self) -> None:

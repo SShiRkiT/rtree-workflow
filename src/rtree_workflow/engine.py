@@ -472,6 +472,7 @@ def publish(
     upstream_commit: str | None = None,
     strategy: str = "ff_only",
     dry_run: bool = False,
+    message: str | None = None,
 ) -> dict[str, Any]:
     """Publish the product tree and optional version tags on the clean line."""
     try:
@@ -489,9 +490,17 @@ def publish(
             upstream_commit=upstream_commit,
             strategy=strategy,
             dry_run=dry_run,
+            message=message,
         )
     except _ERRORS as exc:
-        return {**_failure(exc), "dry_run": dry_run, "audit": {"violations": []}}
+        return {
+            **_failure(exc),
+            "dry_run": dry_run,
+            "audit": {"violations": []},
+            "message": None,
+            "message_warnings": [],
+            "pending_commits": [],
+        }
 
 
 def archive_branch(

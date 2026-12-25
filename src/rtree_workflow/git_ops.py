@@ -249,6 +249,24 @@ _PROTECTED_BRANCHES = {WORKFLOW_BRANCH, PUBLISH_BRANCH, "main", "master"}
 _VERSION_PATTERN = re.compile(
     r"v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?"
 )
+_CONVENTIONAL_SUBJECT = re.compile(
+    r"^(feat|fix|bugfix|docs|style|refactor|perf|test|build|ci|chore|revert)"
+    r"(\([A-Za-z0-9_./-]+\))?!?: \S+"
+)
+_SOURCE_TRAILER_LINE = re.compile(
+    r"^Rtree-Source:\s*([0-9a-fA-F]{40})\s*$", re.MULTILINE,
+)
+_INTERNAL_MESSAGE_TERMS = (
+    ".rtree",
+    "AGENTS.md",
+    "rtree-workflow",
+    ".scratch",
+    "release-base/",
+    "archive/abandoned/",
+    ".state-files",
+    ".decisions-files",
+    ".manifest.json",
+)
 
 
 def git_result(
@@ -1121,6 +1139,96 @@ def _version_tags(root: Path, version: str) -> list[str]:
     return tags
 
 
+def _format_publish_message(message: str, source_oid: str) -> str:
+    """规范化换行与首尾空白，并在末尾追加一次 Rtree-Source trailer。"""
+    cleaned = message.replace("\r\n", "\n").replace("\r", "\n").strip()
+    trailer = f"{RTREE_SOURCE_TRAILER}: {source_oid}"
+    non_empty_lines = [line for line in cleaned.split("\n") if line.strip()]
+    if non_empty_lines and non_empty_lines[-1].strip() == trailer:
+        return f"{cleaned}\n"
+    return f"{cleaned}\n\n{trailer}\n"
+
+
+def _publish_message_warnings(cleaned: str) -> list[str]:
+    """对公开提交消息正文做非阻塞的格式与内部词卫生检查。"""
+    warnings: list[str] = []
+    first_line = cleaned.split("\n", 1)[0] if cleaned else ""
+    if len(first_line) > 72:
+        warnings.append(
+            f"首行长度为 {len(first_line)} 字符，超过 72 字符，"
+            "在 GitHub 提交列表中可能折行或截断。"
+        )
+    if _CONVENTIONAL_SUBJECT.match(first_line) is None:
+        warnings.append(
+            "首行不符合 Conventional Commits 格式，建议使用语义化前缀"
+            "（如 feat:、fix:、bugfix:、docs: 等）。"
+        )
+    lowered = cleaned.lower()
+    matched = [
+        word for word in _INTERNAL_MESSAGE_TERMS if word.lower() in lowered
+    ]
+    if matched:
+        warnings.append(
+            f"消息包含内部元数据词（{', '.join(matched)}），"
+            "请勿在公开提交信息中泄露内部研发元数据。"
+        )
+    return warnings
+
+
+def _pending_commits(
+    root: Path, manifest: dict, previous: str, source_oid: str,
+) -> list[dict[str, str]]:
+    """提取上次发布来源之后至少含一个公开非拒绝路径的提交线索。"""
+    try:
+        body = git(
+            root, "log", "-1", "--format=%B", previous,
+        ).decode("utf-8", errors="replace")
+        trailers = [
+            match.group(1) for match in _SOURCE_TRAILER_LINE.finditer(body)
+        ]
+        if not trailers:
+            return []
+        last_source_oid = trailers[-1].lower()
+        resolved = _resolve_commit(root, last_source_oid)
+        if resolved is None or not _is_ancestor(root, resolved, source_oid):
+            return []
+        revision_range = f"{last_source_oid}..{source_oid}"
+        log_format = "--format=%H%x1f%s"
+        output = git(
+            root, "log", "--no-merges", "--max-count=50", log_format,
+            revision_range, "--",
+        )
+        if not output.strip():
+            output = git(
+                root, "log", "--first-parent", "--max-count=50", log_format,
+                revision_range, "--",
+            )
+        pending: list[dict[str, str]] = []
+        for line in output.decode("utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            oid, separator, subject = line.partition("\x1f")
+            if not separator:
+                continue
+            changed_raw = git(
+                root, "diff-tree", "--no-commit-id", "--name-only", "-r",
+                "--root", "-z", oid,
+            )
+            changed = [
+                item.decode("utf-8", errors="surrogateescape")
+                for item in changed_raw.split(b"\0") if item
+            ]
+            public = projected_paths(changed)
+            denied = {
+                item["path"] for item in audit_paths(manifest, public)
+            }
+            if any(path not in denied for path in public):
+                pending.append({"oid": oid, "subject": subject})
+        return pending
+    except (OSError, ValueError, WorkflowError):
+        return []
+
+
 def publish_clean_tree(
     root: Path,
     *,
@@ -1129,6 +1237,7 @@ def publish_clean_tree(
     upstream_commit: str | None = None,
     strategy: str = "ff_only",
     dry_run: bool = False,
+    message: str | None = None,
 ) -> dict[str, object]:
     """Publish a metadata-free tree without changing checkout or real index."""
     result: dict[str, object] = {
@@ -1142,8 +1251,23 @@ def publish_clean_tree(
         "tags": [],
         "dry_run": dry_run,
         "audit": {"violations": []},
+        "message": None,
+        "message_warnings": [],
+        "pending_commits": [],
     }
     try:
+        cleaned_message: str | None = None
+        if message is not None:
+            cleaned_message = (
+                message.replace("\r\n", "\n").replace("\r", "\n").strip()
+            )
+            if not cleaned_message:
+                raise WorkflowError("发布提交消息不能为空。")
+        elif not dry_run:
+            raise WorkflowError(
+                "正式发布必须提供非空提交消息（message）；"
+                "可先执行 dry_run=true 获取待发布变更线索。"
+            )
         if strategy not in ("ff_only", "allow_clean_merge"):
             raise WorkflowError(f"不支持的发布策略：{strategy}")
         assert_git_root(root)
@@ -1242,16 +1366,45 @@ def publish_clean_tree(
             raise WorkflowError("生成的发布树与已审计的文件投影不一致。")
         if _metadata_in_tree(root, tree):
             raise WorkflowError("生成的发布树含工作流元数据。")
-        if previous is not None and _tree_oid(root, previous) == tree:
-            if version is None and upstream_oid is None:
+        result["pending_commits"] = _pending_commits(
+            root, manifest, previous, source_oid,
+        )
+        unchanged = (
+            previous is not None
+            and _tree_oid(root, previous) == tree
+            and version is None
+            and upstream_oid is None
+        )
+        if cleaned_message is None:
+            if unchanged:
                 result.update(
                     ok=True,
                     publish_commit=previous,
                     changed=False,
+                    message=None,
                 )
-                return result
-        message = f"chore(rtree): publish {source_oid}\n\n{RTREE_SOURCE_TRAILER}: {source_oid}\n"
-        commit = _commit_tree(root, tree, parents, message)
+            else:
+                result.update(
+                    ok=True,
+                    publish_commit=None,
+                    changed=True,
+                    tags=tags,
+                    message=None,
+                )
+            return result
+
+        warnings = _publish_message_warnings(cleaned_message)
+        final_message = _format_publish_message(cleaned_message, source_oid)
+        result["message"] = final_message
+        result["message_warnings"] = warnings
+        if unchanged:
+            result.update(
+                ok=True,
+                publish_commit=previous,
+                changed=False,
+            )
+            return result
+        commit = _commit_tree(root, tree, parents, final_message)
         result["publish_commit"] = commit
         result["changed"] = True
         result["tags"] = tags

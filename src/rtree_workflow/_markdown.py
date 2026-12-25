@@ -468,6 +468,7 @@ def agents_drift(text: str) -> list[str]:
 
 def upgrade_agents(text: str, canonical: str) -> str:
     """Migrate known managed blocks while retaining project-owned content."""
+    text = _sync_marked_block(text, canonical, "codegraph-begin", "codegraph-end")
     text = _upgrade_publication_rules(_upgrade_v2(text, canonical), canonical)
     changes = agents_drift(text)
     if not changes and text.count(_MISC) < 2:
@@ -525,3 +526,44 @@ def upgrade_agents(text: str, canonical: str) -> str:
             if link:
                 result.append(f"{newline}- {link[0]}{newline}")
     return "".join(result)
+
+
+def _sync_marked_block(
+    text: str, canonical: str, start_marker: str, end_marker: str,
+) -> str:
+    start = f"<!-- {start_marker} -->"
+    end = f"<!-- {end_marker} -->"
+    canonical_lines = canonical.splitlines()
+    canonical_start = _find_unfenced_line(canonical, start)
+    if canonical_start is None:
+        return text
+    canonical_end = _find_unfenced_line(canonical, end, canonical_start)
+    if canonical_end is None:
+        return text
+    block_lines = canonical_lines[canonical_start:canonical_end + 1]
+    newline = "\r\n" if "\r\n" in text else "\n"
+    block = newline.join(block_lines)
+    current_start = _find_unfenced_line(text, start)
+    if current_start is None:
+        trimmed = text.rstrip("\r\n")
+        if not trimmed:
+            return block + newline
+        return trimmed + (newline * 2) + block + newline
+    current_end = _find_unfenced_line(text, end, current_start)
+    if current_end is None:
+        return text
+    lines = text.splitlines(keepends=True)
+    current_block = [line.rstrip("\r\n") for line in lines[current_start:current_end + 1]]
+    if current_block == block_lines:
+        return text
+    ending = lines[current_end][len(lines[current_end].rstrip("\r\n")):]
+    lines[current_start:current_end + 1] = [block + ending]
+    return "".join(lines)
+
+
+def _find_unfenced_line(text: str, target: str, after: int = 0) -> int | None:
+    for index, line in _unfenced(text):
+        zero_based = index - 1
+        if zero_based >= after and line == target:
+            return zero_based
+    return None

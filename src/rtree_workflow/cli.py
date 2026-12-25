@@ -84,6 +84,10 @@ def _parser() -> argparse.ArgumentParser:
                 default="ff_only",
             )
             sub.add_argument("--dry-run", action="store_true")
+            sub.add_argument(
+                "--message", "-m",
+                help="对外公开的发布提交消息（dry-run 可选，正式发布必填）",
+            )
         if name == "archive-branch":
             sub.add_argument("--branch", required=True, help="待归档短期分支")
             sub.add_argument("--merge-commit", required=True, help="合回提交")
