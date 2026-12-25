@@ -36,6 +36,7 @@ def publish(
     upstream_commit: str | None = None,
     strategy: str = "ff_only",
     dry_run: bool = False,
+    message: str | None = None,
 ) -> dict[str, Any]:
     """Generate a clean publication from a committed development source."""
     return engine.publish(
@@ -45,6 +46,7 @@ def publish(
         upstream_commit=upstream_commit,
         strategy=strategy,
         dry_run=dry_run,
+        message=message,
     )
 
 
