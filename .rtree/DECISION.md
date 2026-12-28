@@ -16,5 +16,6 @@
 | [ADR-0010](<.decisions-files/0010-context-lifecycle-and-continuity.md>)：研发上下文生命周期与跨会话续接 | 已接受（Accepted），M11 已落实到母库规范、模板与契约测试 | 压缩不自动等于任务重启；按事件矩阵取最小动作与失效范围，摘要只留执行位置与证据索引，持久事实写回 `.rtree/` 详档与 ADR。 | 200K 出站保护；压缩经济性统计；改 Python 引擎与 MCP 接口；常驻状态文件；强制 YAML 校验；把摘要当事实库。 |
 | [ADR-0011](<.decisions-files/0011-codegraph-mcp-integration.md>)：CodeGraph MCP 标准接入 | 已接受（Accepted） | 在 rtree 规范与 MCP 示例中提供 CodeGraph 接入；默认只暴露 explore，索引不进入纯净发布，不改 Python MCP 实现。 | 将图谱数据库纳入共享资产，或把 CodeGraph 实现嵌入 Python MCP 服务。 |
 | [ADR-0012](<.decisions-files/0012-custom-publish-message.md>)：自定义纯净发布提交消息与预演线索 | 已接受（Accepted）；修订 ADR-0005、ADR-0006 | 正式发布必填语义化 `message`；预演可省并返回 `pending_commits` 与 `message_warnings`；自动附 `Rtree-Source` Trailer；字节预算保持 `<150`，标点正则上限微调至 `180`。 | 沿用默认占位标题；引擎自动拼接内部提交消息；删减 Schema 类型凑计数；卫生检查硬拦截。 |
+| [ADR-0013](<.decisions-files/0013-v3-architecture-and-oss-rebuild.md>)：v3.0.0 架构精简、CLI 优先与开源通用化重构 | 已接受（Accepted）；拟在 M14 验收后取代 ADR-0006、ADR-0011，修订 ADR-0004/0005/0007/0009/0012 | CLI 优先 + 4 工具自解释英文 MCP；两分支极简发布与一键 `rtree push`；本地防手滑跨平台钩子（删企业 CI）；反转根目录卫生与迁移/豁免协商；`AGENTS.md` 块级剥离与公开树 404 门禁；彻底去 DSH/CodeGraph 捆绑、单一英文 Skill 与多宿主安装器、MIT 协议与双语模板。 | 拆无 Git Lite 档位；彻底删除 MCP；MCP `path` 默认 `cwd`；保留企业 CI 审计；继续正则猜语言命令；M14 直接顺手改本机其余 9 个 v2 仓库。 |
 
 方向变更时新增 ADR；若替代已有方向，在此标注替代关系，并保留原决策以供追溯。基线只引用已核验的 Git 提交。

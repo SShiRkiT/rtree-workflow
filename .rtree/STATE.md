@@ -15,9 +15,11 @@
 - `[x]` **M11：研发上下文生命周期与跨会话续接**｜A–E 已合回母库；定向回归 38 项通过，全量中途终止｜[阶段详档](<.state-files/M11-context-continuity/_stage.md>)
 - `[x]` **CodeGraph MCP 标准接入**｜Skill、发布硬拒绝及 `AGENTS.md` 受管段升级已交付；定向回归 7 项通过｜[阶段详档](<.state-files/M12-codegraph/_stage.md>)
 - `[x]` **M13：自定义纯净发布提交消息与预演线索**｜核心实现与阶段 4 终验已完成；定向 49 通过，全量 161 通过、1 跳过；真实 dry_run 预演与指纹同步通过｜[阶段详档](<.state-files/M13-custom-publish-message/_stage.md>)
+- `[ ]` **M14：v3.0.0 架构精简与开源通用化重构**｜[ADR-0013](<.decisions-files/0013-v3-architecture-and-oss-rebuild.md>) 与 6 波次 12 叶子规格详档已定稿，待开启调度模式后并行实施｜[阶段详档](<.state-files/M14-v3-open-source-rebuild/_stage.md>)
 
 ## 基线与下一步
 
+- **M14 回退基线（2026-12-28）：** `b22d1e71a2ef9d2bfcba963643fee10388b1d956`（`rtree-workflow` HEAD，v2.4.0 之后）；下一步由用户重新开启调度模式后按 Wave 1 → Wave 6 顺序派发执行，叶子 12 保持门禁等待。
 - **回退基线：** M02 基线 `08bdc0c`（`main` 空首提交）；M03 基线 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`；M04 回退至 `release-base/v2.0.0`。
 - **测试精简（2026-12-22）：** 删除 21 个重型 Git 防御测试文件，剩余 150 项；全量 149 通过、1 跳过，93.15 秒。
 - **Skill 描述更新（2026-12-23）：** 三份副本补充 PTC 模式调用约束，字节一致；相关回归 34 项通过。
