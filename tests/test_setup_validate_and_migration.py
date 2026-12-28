@@ -1,15 +1,15 @@
-"""Integration tests for setup, validation, migration, and STATE folding."""
+"""Integration tests for setup, validation, takeover, and STATE folding."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from rtree_workflow import engine
+import pytest
+
+from rtree_workflow import engine, policy_gate
+from rtree_workflow.models import WorkflowError
 from helpers import commit_all, copy_repo, git_text, run_git, write_file
-
-CORE = [".scratch", ".state-files", ".decisions-files", ".misc", ".tmp"]
-
 
 def test_setup_new_repos_and_no_hooks_pass_validate(
     clean_template_info: dict, tmp_path: Path
@@ -155,15 +155,11 @@ def test_setup_skips_sample_stage_and_adr_on_existing_repo(
     assert (root / ".rtree/.decisions-files/0001-choice.md").is_file()
 
 
-def test_setup_migrates_v2_manifest_and_converges_publish_branch(
+def test_legacy_v2_manifest_is_rejected_with_clear_error(
     tmp_path: Path,
 ) -> None:
-    v2 = tmp_path / "v2"
-    v2.mkdir()
-    run_git(v2, "init", "-q", "-b", "main")
-    write_file(v2, "app.py", "print('product')\n")
-    main_head = commit_all(v2, "feat: initial product")
-    run_git(v2, "checkout", "-q", "-b", "rtree-workflow")
+    repo = tmp_path / "v2"
+    repo.mkdir()
     legacy_manifest = {
         "template_version": "2.4.0",
         "git_model": "v2",
@@ -172,57 +168,117 @@ def test_setup_migrates_v2_manifest_and_converges_publish_branch(
         "lang": "zh",
         "hooks_enabled": True,
         "hooks_sha256": {"pre-push": "0" * 64, "pre-merge-commit": "0" * 64},
-        "templates_sha256": {".rtree/STATE.md": "1" * 64},
-        "migrated_rules": ["legacy"],
-        "managed_agents": {"file": "AGENTS.md"},
         "publish_policy": {"deny_paths": ["docs/zh/**", ".codegraph/**"]},
         "workspace_hygiene": {"registered_root_entries": [".cache-root"]},
     }
-    write_file(
-        v2, ".rtree/.manifest.json", json.dumps(legacy_manifest, indent=2) + "\n"
-    )
-    commit_all(v2, "chore: v2 workflow metadata")
-    preserve = copy_repo(v2, tmp_path, "v2_preserve")
-    converge = copy_repo(v2, tmp_path, "v2_converge")
+    legacy_text = json.dumps(legacy_manifest, indent=2) + "\n"
+    write_file(repo, ".rtree/.manifest.json", legacy_text)
 
-    migrated = engine.rtree_setup(preserve, lang="zh")
-    assert migrated["ok"] is True, migrated
-    assert migrated["manifest"]["migrated_from_v2"] is True
-    data = migrated["manifest"]["data"]
-    assert data["template_version"] == "3.0.0" and data["git_model"] == "v3"
-    assert data["publish_branch"] == "repo-publish" and data["lang"] == "zh"
-    assert data["publish_policy"] == {"deny_paths": []}
-    assert data["workspace_hygiene"]["forbidden_root_entries"] == CORE
-    assert data["workspace_hygiene"]["exempt_root_entries"] == [".cache-root"]
-    for removed in ("templates_sha256", "migrated_rules", "managed_agents"):
-        assert removed not in data
-    assert "registered_root_entries" not in data["workspace_hygiene"]
+    inspected = engine.rtree_inspect(repo)
+    assert inspected["ok"] is True
+    assert inspected["manifest"]["status"] == "invalid"
+    assert "template_version" in inspected["manifest"]["error"]
+    assert "legacy" not in inspected["manifest"]
+
+    validated = engine.rtree_validate(repo)
+    assert validated["ok"] is False
     assert any(
-        "deny_paths was reset from the legacy default" in tip
-        for tip in migrated["tips"]
+        "Invalid manifest .rtree/.manifest.json" in error
+        and "template_version" in error
+        for error in validated["errors"]
     )
-    assert set(migrated["hooks"]["installed"]) == {
-        "pre-push", "pre-merge-commit",
+
+    setup = engine.rtree_setup(repo, init_git=False)
+    assert setup["ok"] is False
+    assert "Invalid manifest .rtree/.manifest.json" in setup["error"]
+    assert "template_version" in setup["error"]
+    assert (repo / ".rtree/.manifest.json").read_text(
+        encoding="utf-8"
+    ) == legacy_text
+
+
+def test_policy_gate_rejects_legacy_manifest() -> None:
+    raw = json.dumps({
+        "template_version": "2.4.0",
+        "git_model": "v2",
+        "publish_policy": {"deny_paths": []},
+        "workspace_hygiene": {"registered_root_entries": []},
+    }).encode("utf-8")
+    with pytest.raises(WorkflowError, match="template_version"):
+        policy_gate._parse_manifest(raw)
+
+
+def test_setup_refresh_preserves_custom_publish_branch_and_policy(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "refresh"
+    repo.mkdir()
+    assert engine.rtree_setup(repo, init_git=False)["ok"] is True
+    manifest_path = repo / ".rtree/.manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["publish_branch"] = "repo-publish"
+    manifest["publish_policy"] = {
+        "deny_paths": ["docs/zh/**", "internal/**"],
+        "history_baseline": "a" * 40,
     }
-    branches = set(
-        git_text(
-            preserve, "for-each-ref", "--format=%(refname:short)", "refs/heads"
-        ).splitlines()
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
-    assert {"main", "rtree-workflow", "repo-publish"} <= branches
-    assert git_text(preserve, "rev-parse", "main") == main_head
-    converged = engine.rtree_setup(
-        converge, lang="zh", converge_publish_branch=True
+
+    refreshed = engine.rtree_setup(repo)
+    assert refreshed["ok"] is True, refreshed
+    assert refreshed["publish_branch"] == "repo-publish"
+    data = refreshed["manifest"]["data"]
+    assert data["publish_branch"] == "repo-publish"
+    assert data["publish_policy"] == {
+        "deny_paths": ["docs/zh/**", "internal/**"],
+        "history_baseline": "a" * 40,
+    }
+
+    overridden = engine.rtree_setup(
+        repo, publish_branch="main", init_git=False, dry_run=True,
     )
-    assert converged["ok"] is True, converged
-    assert converged["publish_branch"] == "main"
-    assert converged["manifest"]["data"]["publish_branch"] == "main"
-    converge_branches = set(
-        git_text(
-            converge, "for-each-ref", "--format=%(refname:short)", "refs/heads"
-        ).splitlines()
+    assert overridden["ok"] is True, overridden
+    assert overridden["publish_branch"] == "main"
+    assert overridden["manifest"]["data"]["publish_branch"] == "main"
+    assert overridden["manifest"]["data"]["publish_policy"] == {
+        "deny_paths": ["docs/zh/**", "internal/**"],
+        "history_baseline": "a" * 40,
+    }
+
+
+def test_setup_adopts_existing_git_repo_preserving_branch_and_agents(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "existing-app"
+    repo.mkdir()
+    run_git(repo, "init", "-q", "-b", "master")
+    write_file(repo, "app.py", "print('hello')\n")
+    write_file(repo, "README.md", "# Existing product\n\nKeep me.\n")
+    write_file(repo, "AGENTS.md", "# Team rules\n\nCustom guidance.\n")
+    head = commit_all(repo, "feat: initial app")
+
+    setup = engine.rtree_setup(repo, lang="en")
+    assert setup["ok"] is True, setup
+    assert setup["publish_branch"] == "master"
+    assert setup["manifest"]["data"]["publish_branch"] == "master"
+    assert git_text(repo, "rev-parse", "master") == head
+    assert git_text(repo, "rev-parse", "rtree-workflow") == head
+    assert git_text(
+        repo, "rev-parse", "--abbrev-ref", "HEAD"
+    ) == "rtree-workflow"
+    agents = (repo / "AGENTS.md").read_text(encoding="utf-8")
+    assert agents.startswith("# Team rules\n\nCustom guidance.\n")
+    assert agents.count("<!-- rtree-begin -->") == 1
+    assert (repo / "README.md").read_text(encoding="utf-8") == (
+        "# Existing product\n\nKeep me.\n"
     )
-    assert converge_branches == {"main", "rtree-workflow"}
+
+    validated = engine.rtree_validate(repo)
+    assert validated["ok"] is True, validated
+    assert validated["errors"] == []
 
 
 def test_validate_reminders_hard_errors_and_state_fold(

@@ -1,6 +1,6 @@
 # M14 · v3.0.0 架构精简与开源通用化重构
 
-**状态：** `[x]` 已完成（Wave 1–6 叶子 01–11 已实施验收；母库 v2→v3 自举、规范文档与 ADR 状态同步、4 项终验门禁全部通过；叶子 12 保持用户门禁待指令）。\
+**状态：** `[x]` 已完成（Wave 1–7 已实施验收；母库 v2→v3 自举、6 个活跃存量仓迁移、UI 级双语 README 与 `docs/install.md`、junction 修复、源码 v2 兼容清理与 `case_folding_collisions` O(n²) 修复全部落地；叶子 12 已收口）。\
 **阶段目标：** 按 [ADR-0013](<../../.decisions-files/0013-v3-architecture-and-oss-rebuild.md>) 完成 v3.0.0 全面重构：CLI 优先 + 4 工具 MCP、两分支极简发布与一键推送、跨平台本地防手滑钩子、反转根目录卫生、去 DSH 化与多宿主 Skill 分发、双语模板、30 秒内测试金字塔重建，并在母库完成自举终验。\
 **决策依据：** [ADR-0013](<../../.decisions-files/0013-v3-architecture-and-oss-rebuild.md>)。\
 **回退基线：** `b22d1e71a2ef9d2bfcba963643fee10388b1d956`（`rtree-workflow` HEAD，v2.4.0）。
@@ -20,7 +20,9 @@ Wave 5 (1 串行):                 10-重建30秒安全与回归测试套件
                                               |
 Wave 6 (1 串行):                 11-母库自举升级与v3.0.0终验
                                               | (需用户验收确认后再触发)
-Deferred (用户门禁):             12-本机其余9个存量v2仓库升级
+Wave 7 (3 并行):  13-UI级双语README与docs/install.md || 14-junction修复 || 15A-源码v2兼容清理+性能修复+6仓迁移收口
+                                   |
+                             12-存量v2仓库迁移（6 活跃仓已迁完，3 项放弃）
 ```
 
 ## 派工树总表
@@ -38,7 +40,8 @@ Deferred (用户门禁):             12-本机其余9个存量v2仓库升级
 | Wave 4 | [09 双语 README 与可选集成文档](<09-docs-readme-and-integrations.md>) | 英文 `README.md`（含 AI 一键安装提示词）+ `README.zh-CN.md` + `docs/integrations/codegraph.md`，零死链 | 07 | `[x]` |
 | Wave 5 | [10 重建 30 秒测试金字塔](<10-test-suite-rebuild.md>) | 补齐 `policy_gate`/`branch_archive`/`publish`/`push`/`setup`/迁移单测与集成测，修 WinError 6，耗时 <30s | 08, 09 | `[x]` |
 | Wave 6 | [11 母库自举升级与 v3.0.0 终验](<11-mother-repo-dogfood-and-verify.md>) | 用 v3 `rtree setup` 升级母库、更新旧 ADR 状态与 `STATE.md`/`OVERVIEW.md`/`CONTEXT.md`、全量终验与预演 | 10 | `[x]` |
-| Deferred | [12 存量 9 个 v2 仓库迁移（待指令）](<12-sibling-v2-repos-upgrade.md>) | **门禁暂停**：仅在叶子 11 通过且用户显式确认后，按需升级同级目录其余 9 个 v2 仓库 | 11 + 用户指令 | `[ ]` |
+| Wave 7 | 13–15A 开源收口 | UI 级双语 README 与 `docs/install.md`、junction 修复、源码 v2 兼容清理、`case_folding_collisions` O(n²) 修复与 `.rtree/.scratch/.tmp/` 校验跳过、6 个活跃存量仓迁移收口 | 11 + 用户指令 | `[x]` |
+| Wave 7 | [12 存量 v2 仓库迁移](<12-sibling-v2-repos-upgrade.md>) | 用户授权后完成 6 个活跃存量仓迁移（`dsh-orchestrator` `3567ecf`、`rtree-bash` `829d1f9`、`rtree-preset` `35e1054`、`Smooth Scroll` `fc54944`、`rtree-ptc-preset` `819f559`、`dsh-web` `b89b0bd`），3 项放弃（`Chaos of Magic Age`、`Cosmetic ingredient database ver3`、`video-crafter`） | 11 + 用户指令 | `[x]` |
 
 ## 唯一写入范围防冲突矩阵
 
@@ -59,7 +62,7 @@ Deferred (用户门禁):             12-本机其余9个存量v2仓库升级
 4. **阶段终验门禁（叶子 11 执行）：**
    - `python -m pytest -q -p no:cacheprovider` 全量通过且总耗时 `< 30s`；
    - `rtree validate . --json` 返回 `ok: true`、`errors: []`、`violations: []`；
-   - 纯净发布预演返回 `ok: true`、0 公开树死链、含 MIT `LICENSE`、无 `.rtree/` 与 `.dsh-orchestrator/`；母库未提交时 `publish_manifest` 只读 HEAD 已提交清单（仍为 v2），直接跑会报 `Legacy v2 manifest detected`，须在隔离临时克隆提交副本上实测预演（测完删除），待用户提交后再复跑母库直接预演；
+   - 纯净发布预演返回 `ok: true`、0 公开树死链、含 MIT `LICENSE`、无 `.rtree/` 与 `.dsh-orchestrator/`；`publish_manifest` 只读 HEAD 已提交清单（当前 HEAD 已为 v3 清单），`v2` 兼容退场后不再支持 v2 清单；
    - 清理 `.pytest_cache` 等运行态残留，确认工作树干净。
 
 ## 实施验收摘要（2026-12-28）
@@ -69,5 +72,14 @@ Deferred (用户门禁):             12-本机其余9个存量v2仓库升级
 - **文档与 ADR：** [OVERVIEW.md](../../OVERVIEW.md)、[CONTEXT.md](../../CONTEXT.md) 更新为 v3.0.0 模块结构与术语；ADR-0006/0011 标 `Superseded by ADR-0013`，ADR-0004/0005/0007/0009/0012 标由 ADR-0013 修订，ADR-0013 标已采纳并落地，[DECISION.md](../../DECISION.md) 索引同步；删除 `.rtree/.misc/.skill/` 旧副本；经主代理授权将历史详档与 ADR-0002/0005/0006 正文的 65 处失效相对链接剥离为纯文本。
 - **终验门禁：** `python -B -m pytest -q -p no:cacheprovider` → `87 passed in 25.80s`（终验复跑 `26.81s`）；`rtree validate . --json` → `ok: true, errors: [], warnings` 仅 1 条未提交改动提醒；隔离临时克隆 `rtree publish --dry-run --json` → `ok: true, file_count: 57, violations: 0`；`rtree install-skills --target all --project <tmp>/proj --dir <tmp>/custom --dry-run --json` 与 `rtree install-skills --dir <tmp>/custom2 --dry-run --json` 均 `ok: true`。
 - **待用户审批：** ① 提交本次 v3 自举改动到 `rtree-workflow`（提交后可直接复跑母库 `rtree publish . --dry-run --json`）；② 正式 `rtree publish . -m <MSG> --version v3.0.0` 与 `rtree push <remote> --version v3.0.0`；③ 是否启动 [叶子 12](<12-sibling-v2-repos-upgrade.md>)。
+
+## Wave 7 收口摘要（2026-12-28）
+
+- **UI 级双语 README 与安装文档：** 重写 `README.md`、`README.zh-CN.md` 并新增 `docs/install.md`；更新 `skills/rtree-workflow/SKILL.md` 与多宿主安装器（含 junction 修复）；公开文档死链 0、无内部术语。
+- **6 个活跃存量仓迁移完成：** `dsh-orchestrator` `3567ecf`、`rtree-bash` `829d1f9`、`rtree-preset` `35e1054`、`Smooth Scroll` `fc54944`、`rtree-ptc-preset` `819f559`、`dsh-web` `b89b0bd`；3 项已放弃（`Chaos of Magic Age`、`Cosmetic ingredient database ver3`、`video-crafter`），详见 [叶子 12 详档](<12-sibling-v2-repos-upgrade.md>)。
+- **源码 v2 兼容彻底退场：** 删除 `rtree setup --converge-publish-branch`、`v2_legacy` / `is_legacy_v2_manifest` / `registered_root_entries` / `migrate_publish_policy` / `policy_gate` 旧清单归一化与旧 v2 钩子迁移分支；`validate_manifest` 严格校验 `template_version == 3.0.0` 与 `git_model == v3`，v2 清单返回清晰结构化错误；保留接管已有 Git 仓、自定义 `publish_branch`、根目录冲突协商、`deny_paths`/`history_baseline` 与用户自定义钩子保护。
+- **校验性能修复：** `_markdown.case_folding_collisions` 改为 O(n) 字典去重并按确定性排序输出；`validate` 扫描跳过 `.rtree/.scratch/.tmp/` 与 `.git/`。`dsh-web` 只读 `rtree validate` 实测约 1.36s 并返回 `ok: true, errors: []`（此前 >90s 挂起）。
+- **测试与门禁：** 新增 6,000 路径碰撞性能回归、`.rtree/.scratch/.tmp/` 校验跳过、v2 清单结构化拒绝、接管已有 Git 仓、自定义 `publish_branch` 与策略保留、自定义钩子保护/受管钩子升级回归；全量 `python -B -m pytest -q -p no:cacheprovider` → `102 passed`；母库 `rtree validate . --json` → `ok: true, errors: []`。
+- **待用户审批：** Wave 7 全部源码、测试、文档与 `.rtree/` 记录改动待用户审阅后统一提交并重新执行纯净发布/推送。
 
 [阶段 ADR-0013](<../../.decisions-files/0013-v3-architecture-and-oss-rebuild.md>) · [决策索引](<../../DECISION.md>) · [STATE.md 总索引](<../../STATE.md>)

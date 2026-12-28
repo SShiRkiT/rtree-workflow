@@ -42,6 +42,10 @@ def test_cli_help_entry_points_and_removed_flags(capsys) -> None:
         cli.main(["branch", "close", "--help"])
     assert excinfo.value.code == 0
     assert "--confirm-token" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["setup", "--converge-publish-branch"])
+    assert excinfo.value.code == 2
+    assert "--converge-publish-branch" in capsys.readouterr().err
 
 
 def test_cli_json_human_output_and_exit_codes(

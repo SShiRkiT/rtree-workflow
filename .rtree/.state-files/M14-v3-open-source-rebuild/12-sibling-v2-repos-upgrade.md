@@ -1,7 +1,7 @@
 # M14 12 · 本机存量 v2 仓库平滑迁移（用户门禁）
 
-**状态：** `[ ]` 待办（门禁暂停：须等待 [叶子 11](<11-mother-repo-dogfood-and-verify.md>) 母库终验通过并由用户显式下达指令后方可启动）\
-**波次 / 依赖：** Deferred（依赖 [叶子 11](<11-mother-repo-dogfood-and-verify.md>) + 用户明确授权指令）\
+**状态：** `[x]` 已完成（2026-12-28 用户显式授权后收口：6 个活跃存量仓全部迁移并验收通过，3 个目标已放弃）\
+**波次 / 依赖：** Wave 7（依赖 [叶子 11](<11-mother-repo-dogfood-and-verify.md>) + 用户明确授权指令）\
 **决策依据：** [ADR-0013](<../../.decisions-files/0013-v3-architecture-and-oss-rebuild.md>)\
 **回退基线：** 每个目标仓库升级前须独立记录其当前 `rtree-workflow` HEAD 提交哈希作为单仓回退点
 
@@ -31,7 +31,31 @@
 
 ## 验收条件与命令
 
-1. 仅在用户显式指令触发后执行；未获指令时保持 `[ ]` 待办并随 M14 主体交付说明处于门禁等待状态。
-2. 触发执行后，所有用户批准的目标仓库均通过 `rtree validate <repo> --json` 与 `rtree publish <repo> --dry-run --json`，并在本详档登记各仓回退基线与验证结论。
+1. 用户显式指令已下达并执行；6 个活跃仓库全部通过迁移验收，3 个放弃项不再纳入。
+2. 全部目标仓库通过 `rtree validate <repo> --json` 与 `rtree publish <repo> --dry-run --json`，迁移提交哈希记录如下。
+
+## 实施结果（2026-12-28）
+
+### 已迁移的 6 个活跃仓库
+
+| 仓库 | 迁移提交哈希 | 状态 |
+| --- | --- | --- |
+| `dsh-orchestrator` | `3567ecf` | `[x]` 已迁移并验收通过 |
+| `rtree-bash` | `829d1f9` | `[x]` 已迁移并验收通过 |
+| `rtree-preset` | `35e1054` | `[x]` 已迁移并验收通过 |
+| `Smooth Scroll` | `fc54944` | `[x]` 已迁移并验收通过 |
+| `rtree-ptc-preset` | `819f559` | `[x]` 已迁移并验收通过 |
+| `dsh-web` | `b89b0bd` | `[x]` 已迁移并验收通过 |
+
+### 已放弃的目标（不再迁移）
+
+- `Chaos of Magic Age`
+- `Cosmetic ingredient database ver3`
+- `video-crafter`
+
+### 迁移后收口
+
+- 全部活跃老仓迁完后，源码中的 v2 迁移兼容逻辑已连根删除：v3 工具链不再接受 v2 清单，`template_version`/`git_model` 不匹配时返回结构化错误，不再原地升级或归一化。
+- 在 `dsh-web` 上实测暴露的 `case_folding_collisions` O(n²) 性能坑已改为 O(n)，且 `validate` 扫描跳过 `.rtree/.scratch/.tmp/` 运行态缓存；只读 `rtree validate` 实测约 1.36s，输出 `ok: true, errors: []`（修复前 >90s 挂起）。
 
 [M14 阶段详档](<_stage.md>) · [ADR-0013](<../../.decisions-files/0013-v3-architecture-and-oss-rebuild.md>)

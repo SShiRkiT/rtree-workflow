@@ -72,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_json_flag(p_inspect)
 
     p_setup = commands.add_parser(
-        "setup", help="Initialize, adopt, refresh, or migrate a project."
+        "setup", help="Initialize, adopt, or refresh a project."
     )
     _add_path_arg(p_setup)
     p_setup.add_argument("--lang", choices=("en", "zh"), default="en")
@@ -82,7 +82,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-git", action="store_true", help="Do not initialize Git."
     )
     p_setup.add_argument("--publish-branch", metavar="NAME", default=None)
-    p_setup.add_argument("--converge-publish-branch", action="store_true")
     p_setup.add_argument(
         "--migrate-root",
         nargs="+",
@@ -528,7 +527,6 @@ def _run_setup(args: argparse.Namespace, as_json: bool) -> int:
         "no_hooks": args.no_hooks,
         "publish_branch": args.publish_branch,
         "root_resolutions": resolutions,
-        "converge_publish_branch": args.converge_publish_branch,
     }
     result = engine.rtree_setup(args.path, **kwargs)
     is_tty = sys.stdin.isatty() and sys.stdout.isatty()

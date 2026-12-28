@@ -28,7 +28,6 @@ from .history_policy import checked_history_baseline
 from .models import (
     ARCHIVE_TAG_PREFIX,
     DEFAULT_PUBLISH_BRANCH,
-    GIT_MODEL_V3,
     MANIFEST_PATH,
     PRIVATE_BACKUP_REMOTE_CONFIG,
     WORKFLOW_BRANCH,
@@ -36,9 +35,7 @@ from .models import (
     WorkflowError,
 )
 from .policy import (
-    POLICY_TEMPLATE_VERSION,
     audit_paths,
-    is_legacy_v2_manifest,
     validate_manifest,
 )
 
@@ -50,13 +47,6 @@ _INTERNAL_REF_PREFIXES = (
     "refs/archive/",
 )
 _PROTECTED_BRANCH_NAMES = frozenset({"main", "master"})
-_CORE_FORBIDDEN_ROOT_ENTRIES = (
-    ".scratch",
-    ".state-files",
-    ".decisions-files",
-    ".misc",
-    ".tmp",
-)
 
 
 def _text(raw: bytes | None) -> str:
@@ -229,44 +219,6 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def _normalize_legacy_manifest(data: dict[str, object]) -> dict[str, object]:
-    """Adapt legacy v2 manifest fields to the v3 validation structure."""
-    raw_policy = data.get("publish_policy")
-    publish_policy: dict[str, object] = {}
-    if isinstance(raw_policy, dict):
-        for key in ("deny_paths", "allow_paths", "history_baseline"):
-            if key in raw_policy:
-                publish_policy[key] = raw_policy[key]
-    if "deny_paths" not in publish_policy:
-        publish_policy["deny_paths"] = []
-    raw_hygiene = data.get("workspace_hygiene")
-    forbidden: list[object] = []
-    exempt: list[object] = []
-    if isinstance(raw_hygiene, dict):
-        raw_forbidden = raw_hygiene.get("forbidden_root_entries")
-        if isinstance(raw_forbidden, list):
-            forbidden = list(raw_forbidden)
-        raw_exempt = raw_hygiene.get("exempt_root_entries")
-        if isinstance(raw_exempt, list):
-            exempt = list(raw_exempt)
-    for name in _CORE_FORBIDDEN_ROOT_ENTRIES:
-        if name not in forbidden:
-            forbidden.append(name)
-    normalized = dict(data)
-    normalized.update(
-        {
-            "template_version": POLICY_TEMPLATE_VERSION,
-            "git_model": GIT_MODEL_V3,
-            "publish_policy": publish_policy,
-            "workspace_hygiene": {
-                "forbidden_root_entries": forbidden,
-                "exempt_root_entries": exempt,
-            },
-        }
-    )
-    return normalized
-
-
 def _parse_manifest(raw: bytes | None) -> dict[str, object]:
     if not raw:
         raise WorkflowError(f"The workflow manifest {MANIFEST_PATH} is empty.")
@@ -280,17 +232,13 @@ def _parse_manifest(raw: bytes | None) -> dict[str, object]:
         raise WorkflowError(
             f"The workflow manifest {MANIFEST_PATH} must be a JSON object."
         )
-    if is_legacy_v2_manifest(data):
-        manifest = _normalize_legacy_manifest(data)
-    else:
-        manifest = data
     try:
-        validate_manifest(manifest)
+        validate_manifest(data)
     except (WorkflowError, RecursionError) as exc:
         raise WorkflowError(
             f"The workflow manifest {MANIFEST_PATH} is invalid: {exc}"
         ) from None
-    return manifest
+    return data
 
 
 def _manifest_setting(

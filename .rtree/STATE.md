@@ -1,18 +1,18 @@
 # rtree-workflow 当前状态
 
-**当前焦点：** 当前无进行中节点。
+**当前焦点：** 当前无进行中节点（M14 全部收口，含 Wave 7 开源收口与 6 个活跃存量仓迁移）。
 
 **状态标记：** `[ ]` 待办，`[>]` 进行中，`[x]` 阶段已定稿或子项已交付（子项交付不等于阶段通过用户验收），`[-]` 已取消（可记录替代方案，不表示验收完成）。
 
 ## 1. 当前研发焦点（Current Focus）
 
-- 当前无进行中节点。M14 叶子 01–11 已实施验收并完成母库自举与全量终验；叶子 12 为待用户显式指令的延期项，不属于进行中节点。
+- 当前无进行中节点。M14 叶子 01–12 与 Wave 7 已全部收口：母库自举、UI 级双语 README 与 `docs/install.md`、junction 修复、6 个活跃存量仓迁移、源码 v2 兼容清理、`case_folding_collisions` O(n²) 修复均已完成；Wave 7 变更待用户审阅提交。
 
 ## 2. 并行开发看板（Parallel Work in Progress）
 
 | 任务分支或 Agent | 功能节点 | 写入范围 | 前置依赖 / 状态 |
 | --- | --- | --- | --- |
-| 暂无 | — | — | M14 Wave 1–6 已收口，无并行任务在途 |
+| 暂无 | — | — | Wave 7 已收口，无并行任务在途 |
 
 ## 3. 阶段进度总览（Stages & Features Overview）
 
@@ -22,16 +22,18 @@
 - `[x]` **M06–M10** (folded): [M06 公开历史基线](.state-files/M06-history-baseline/_stage.md) · [M07 未合并废弃分支归档](.state-files/M07-abandoned-branch/_stage.md) · [M08 M06 与 M07 累计复核](.state-files/M08-cumulative-review/_stage.md) · [M09 STATE.md 焦点去冗余规则](.state-files/M09-state-focus-dedup/_stage.md) · [M10 校验性能优化](.state-files/M10-validate-performance/_stage.md)
 - `[x]` **M11–M12** (folded): [M11 研发上下文生命周期与跨会话续接](.state-files/M11-context-continuity/_stage.md) · [M12 CodeGraph MCP 标准接入](.state-files/M12-codegraph/_stage.md)
 - `[x]` **M13：自定义纯净发布提交消息与预演线索**｜核心实现与阶段 4 终验已完成；v3 重构后由 CLI 与 4 工具 MCP 承接｜[阶段详档](.state-files/M13-custom-publish-message/_stage.md)
-- `[x]` **M14：v3.0.0 架构精简与开源通用化重构**｜Wave 1–6 叶子 01–11 及独立终验修复已完成；全量回归与终验门禁通过（pytest 91 passed / validate ok / 隔离克隆 publish --dry-run 57 文件 0 违规 / 隔离 Wheel 与真钩子实测通过）｜[阶段详档](.state-files/M14-v3-open-source-rebuild/_stage.md)
-- `[ ]` **M14 叶子 12：存量 9 个 v2 仓库平滑迁移（用户门禁）**｜待用户显式指令后启动；详见 [12 存量仓库迁移详档](.state-files/M14-v3-open-source-rebuild/12-sibling-v2-repos-upgrade.md)
+- `[x]` **M14：v3.0.0 架构精简与开源通用化重构**｜Wave 1–7 全部收口：母库自举、UI 级双语 README 与 `docs/install.md`、junction 修复、6 个活跃存量仓迁移、源码 v2 兼容清理、`case_folding_collisions` O(n²) 修复；pytest 102 passed / validate ok / dsh-web validate 1.36s｜[阶段详档](.state-files/M14-v3-open-source-rebuild/_stage.md)
+- `[x]` **M14 叶子 12：本机存量 v2 仓库平滑迁移**｜6 个活跃仓迁移并验收通过（`dsh-orchestrator` `3567ecf`、`rtree-bash` `829d1f9`、`rtree-preset` `35e1054`、`Smooth Scroll` `fc54944`、`rtree-ptc-preset` `819f559`、`dsh-web` `b89b0bd`）；3 项放弃（`Chaos of Magic Age`、`Cosmetic ingredient database ver3`、`video-crafter`）｜[12 迁移详档](.state-files/M14-v3-open-source-rebuild/12-sibling-v2-repos-upgrade.md)
 
 ## 4. 近期阻塞与风险提示（Blockers & Risks）
 
 | 类型 | 问题与影响范围 | 负责人 | 下一步 / 解除条件 |
 | --- | --- | --- | --- |
-| 用户门禁 | 叶子 12 存量 9 个 v2 仓库迁移 | 用户 | 用户显式确认后才启动迁移 |
+| 无 | 当前无阻塞；Wave 7 源码、测试、文档与 `.rtree/` 记录待审阅 | 用户 | 用户审阅后统一提交并重新发布 |
 
 ## 5. 最近更新（Recent Updates）
+
+- **2026-12-28 · Wave 7 开源收口与源码 v2 兼容退场：** 完成 UI 级双语 README 与 `docs/install.md`、junction 修复；6 个活跃存量仓迁移并验收通过（`dsh-orchestrator` `3567ecf`、`rtree-bash` `829d1f9`、`rtree-preset` `35e1054`、`Smooth Scroll` `fc54944`、`rtree-ptc-preset` `819f559`、`dsh-web` `b89b0bd`），3 项放弃（`Chaos of Magic Age`、`Cosmetic ingredient database ver3`、`video-crafter`）；删除 `--converge-publish-branch`、`v2_legacy`、`is_legacy_v2_manifest`、`registered_root_entries` 与旧清单/钩子迁移路径，v2 清单返回结构化错误；`case_folding_collisions` 重写为 O(n) 并让 `validate` 跳过 `.rtree/.scratch/.tmp/`，`dsh-web` 只读 `rtree validate` 实测 1.36s `ok: true, errors: []`；全量 `pytest` → `102 passed`，母库 `rtree validate . --json` → `ok: true, errors: []`。
 
 - **2026-12-28 · v3.0.0 正式发布与远端同步：** `rtree-workflow` 提交 `5316eb8` 已纯净发布至 `repo-publish` `8bbb4ce6ba28a5ba1022744818d6930ef586c4fa`（57 文件、0 违规），并经 `rtree push origin --version v3.0.0` 推送至 `origin/main` 与 `v3.0.0` Tag；研发主线同步推送至私有备份远端 `origin/rtree-workflow`。
 
