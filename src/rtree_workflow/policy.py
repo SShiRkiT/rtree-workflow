@@ -9,7 +9,7 @@ import stat
 from pathlib import Path
 from typing import Iterable
 
-from .models import TEMPLATE_VERSION, WorkflowError
+from .models import GIT_MODEL_V3, TEMPLATE_VERSION, WorkflowError
 
 POLICY_TEMPLATE_VERSION = TEMPLATE_VERSION
 _HISTORY_BASELINE_PATTERN = re.compile(r"[0-9a-fA-F]{40}")
@@ -94,36 +94,20 @@ def _validate_root_list(
     return result
 
 
-def is_legacy_v2_manifest(data: object) -> bool:
-    """Return True when data looks like a legacy v2 workflow manifest."""
-    if not isinstance(data, dict):
-        return False
-    version = data.get("template_version")
-    if isinstance(version, str):
-        if version.startswith("2."):
-            return True
-        if version == POLICY_TEMPLATE_VERSION or version.startswith("3."):
-            return False
-    if data.get("git_model") == "v2":
-        return True
-    hygiene = data.get("workspace_hygiene")
-    return isinstance(hygiene, dict) and "registered_root_entries" in hygiene
-
-
 def validate_manifest(manifest: dict) -> None:
     """Validate a v3 manifest policy; never accept missing sections."""
     if not isinstance(manifest, dict):
         _fail("Manifest policy must be a JSON object.")
     version = manifest.get("template_version")
     if version != POLICY_TEMPLATE_VERSION:
-        if is_legacy_v2_manifest(manifest):
-            _fail(
-                "Legacy v2 manifest detected; run 'rtree setup' to migrate "
-                f"it to manifest template_version {POLICY_TEMPLATE_VERSION}."
-            )
         _fail(
             "Manifest template_version must be "
             f"{POLICY_TEMPLATE_VERSION!r}; got {version!r}."
+        )
+    git_model = manifest.get("git_model", GIT_MODEL_V3)
+    if git_model != GIT_MODEL_V3:
+        _fail(
+            f"Manifest git_model must be {GIT_MODEL_V3!r}; got {git_model!r}."
         )
 
     publish_policy = manifest.get("publish_policy")
@@ -384,7 +368,6 @@ __all__ = [
     "audit_paths",
     "default_sections",
     "detect_confusing_root_entries",
-    "is_legacy_v2_manifest",
     "scan_root",
     "validate_manifest",
 ]

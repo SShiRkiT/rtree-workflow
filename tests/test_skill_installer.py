@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from rtree_workflow import skill_installer
@@ -25,6 +26,30 @@ def _payload() -> bytes:
 
 def _statuses(result: dict) -> dict[str, str]:
     return {entry["target"]: entry["status"] for entry in result["installed"]}
+
+
+def _make_directory_redirect(link: Path, target: Path) -> None:
+    """Create a directory symlink on POSIX or a junction on Windows."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def _make_file_redirect(monkeypatch, link: Path, target: Path) -> None:
+    """Create a file symlink, or simulate one where it needs privilege."""
+    if os.name != "nt":
+        link.symlink_to(target)
+        return
+    link.write_text("placeholder", encoding="utf-8")
+    original = skill_installer.is_redirect
+
+    def redirected(candidate: Path) -> bool:
+        return Path(candidate) == link or original(Path(candidate))
+
+    monkeypatch.setattr(skill_installer, "is_redirect", redirected)
 
 
 def test_canonical_skill_path_resolves_bundled_skill() -> None:
@@ -153,3 +178,158 @@ def test_cli_install_skills_dry_run_json(tmp_path: Path, capsys) -> None:
     code2 = cli_main(["install-skills", "--dir", str(custom), "--dry-run", "--json"])
     data2 = json.loads(capsys.readouterr().out)
     assert code2 == 0 and _statuses(data2) == {"custom": "would_create"}
+
+
+def test_user_host_redirect_to_directory_is_allowed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    real_host = tmp_path / "real-claude"
+    real_host.mkdir()
+    _make_directory_redirect(home / ".claude", real_host)
+    monkeypatch.setattr(skill_installer, "_home_directory", lambda: home)
+    payload = _payload()
+
+    preview = install_skills(targets=["claude"], dry_run=True)
+    assert preview["ok"] is True
+    assert _statuses(preview) == {"claude": "would_create"}
+    assert not (real_host / "skills").exists()
+
+    created = install_skills(targets=["claude"])
+    assert created["ok"] is True
+    assert _statuses(created) == {"claude": "created"}
+    installed = real_host / "skills/rtree-workflow/SKILL.md"
+    assert installed.read_bytes() == payload
+    visible = home / ".claude/skills/rtree-workflow/SKILL.md"
+    assert visible.read_bytes() == payload
+    again = install_skills(targets=["claude"])
+    assert _statuses(again) == {"claude": "unchanged"}
+
+
+def test_user_host_redirect_rejects_redirects_below_root(
+    tmp_path: Path, monkeypatch
+) -> None:
+    def prepare(name: str) -> tuple[Path, Path]:
+        home = tmp_path / name / "home"
+        home.mkdir(parents=True)
+        real_host = tmp_path / name / "real-claude"
+        real_host.mkdir()
+        _make_directory_redirect(home / ".claude", real_host)
+        monkeypatch.setattr(
+            skill_installer, "_home_directory", lambda: home
+        )
+        return home, real_host
+
+    _, real_host = prepare("skills-level")
+    elsewhere = tmp_path / "elsewhere-skills"
+    elsewhere.mkdir()
+    _make_directory_redirect(real_host / "skills", elsewhere)
+    blocked = install_skills(targets=["claude"])
+    assert blocked["ok"] is False
+    assert "symlink or junction" in blocked["error"]
+    assert not (elsewhere / "rtree-workflow").exists()
+
+    home, real_host = prepare("workflow-level")
+    (real_host / "skills").mkdir()
+    elsewhere = tmp_path / "elsewhere-workflow"
+    elsewhere.mkdir()
+    _make_directory_redirect(
+        real_host / "skills/rtree-workflow", elsewhere
+    )
+    blocked = install_skills(targets=["claude"])
+    assert blocked["ok"] is False
+    assert "symlink or junction" in blocked["error"]
+    assert not (elsewhere / "SKILL.md").exists()
+
+    home, real_host = prepare("skill-file-level")
+    (real_host / "skills/rtree-workflow").mkdir(parents=True)
+    decoy = tmp_path / "decoy-skill.md"
+    decoy.write_text("decoy", encoding="utf-8")
+    visible_skill = home / ".claude/skills/rtree-workflow/SKILL.md"
+    _make_file_redirect(monkeypatch, visible_skill, decoy)
+    blocked = install_skills(targets=["claude"])
+    assert blocked["ok"] is False
+    assert "symlink or junction" in blocked["error"]
+    assert decoy.read_text(encoding="utf-8") == "decoy"
+
+
+def test_user_host_redirect_rejects_dangling_and_file_targets(
+    tmp_path: Path, monkeypatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(skill_installer, "_home_directory", lambda: home)
+    vanished = tmp_path / "vanished"
+    vanished.mkdir()
+    _make_directory_redirect(home / ".claude", vanished)
+    vanished.rmdir()
+    dangling = install_skills(targets=["claude"])
+    assert dangling["ok"] is False
+    assert "symlink or junction" in dangling["error"]
+
+    file_home = tmp_path / "file-home"
+    file_home.mkdir()
+    decoy = tmp_path / "decoy.txt"
+    decoy.write_text("file", encoding="utf-8")
+    _make_file_redirect(monkeypatch, file_home / ".claude", decoy)
+    monkeypatch.setattr(
+        skill_installer, "_home_directory", lambda: file_home
+    )
+    file_target = install_skills(targets=["claude"])
+    assert file_target["ok"] is False
+    assert "symlink or junction" in file_target["error"]
+
+
+def test_project_host_redirect_still_rejected(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _make_directory_redirect(project / ".claude", outside)
+    blocked = install_skills(targets=["claude"], project_root=project)
+    assert blocked["ok"] is False
+    assert "symlink or junction" in blocked["error"]
+    assert not (outside / "skills").exists()
+
+
+def test_custom_dir_redirect_allowed_children_rejected(
+    tmp_path: Path, monkeypatch
+) -> None:
+    real_custom = tmp_path / "real-custom"
+    real_custom.mkdir()
+    custom = tmp_path / "custom"
+    _make_directory_redirect(custom, real_custom)
+    created = install_skills(custom_dir=custom)
+    assert created["ok"] is True
+    assert _statuses(created) == {"custom": "created"}
+    installed = real_custom / "rtree-workflow/SKILL.md"
+    assert installed.read_bytes() == _payload()
+
+    real_custom2 = tmp_path / "real-custom-2"
+    real_custom2.mkdir()
+    custom2 = tmp_path / "custom-2"
+    _make_directory_redirect(custom2, real_custom2)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _make_directory_redirect(
+        real_custom2 / "rtree-workflow", elsewhere
+    )
+    blocked = install_skills(custom_dir=custom2)
+    assert blocked["ok"] is False
+    assert "symlink or junction" in blocked["error"]
+    assert not (elsewhere / "SKILL.md").exists()
+
+    real_custom3 = tmp_path / "real-custom-3"
+    real_custom3.mkdir()
+    custom3 = tmp_path / "custom-3"
+    _make_directory_redirect(custom3, real_custom3)
+    (real_custom3 / "rtree-workflow").mkdir()
+    decoy = tmp_path / "decoy-custom.md"
+    decoy.write_text("decoy", encoding="utf-8")
+    visible_skill = custom3 / "rtree-workflow/SKILL.md"
+    _make_file_redirect(monkeypatch, visible_skill, decoy)
+    blocked_file = install_skills(custom_dir=custom3)
+    assert blocked_file["ok"] is False
+    assert "symlink or junction" in blocked_file["error"]
+    assert decoy.read_text(encoding="utf-8") == "decoy"

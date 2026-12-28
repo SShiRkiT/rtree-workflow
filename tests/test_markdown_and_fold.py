@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
 
+from rtree_workflow import engine
 from rtree_workflow import _markdown as md
 from rtree_workflow.models import RTREE_BLOCK_BEGIN, RTREE_BLOCK_END, WorkflowError
 
@@ -122,6 +124,63 @@ def test_case_folding_collisions() -> None:
     assert md.case_folding_collisions(
         ["a.md", "b.md", "x/A.md", "y/a.md", "."]
     ) == []
+
+
+def test_case_folding_collisions_scales_linearly() -> None:
+    paths = [
+        f".rtree/.scratch/.tmp/cache/bucket_{index // 100}/entry_{index}.tmp"
+        for index in range(6000)
+    ]
+    paths.extend(["Root/Sub/File.py", "root/sub/file.py"])
+    started = time.perf_counter()
+    pairs = md.case_folding_collisions(paths)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.2, elapsed
+    assert {frozenset(pair) for pair in pairs} == {
+        frozenset(("Root/Sub/File.py", "root/sub/file.py")),
+    }
+
+
+def test_validate_skips_runtime_scratch_tmp_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "runtime"
+    root.mkdir()
+    assert engine.rtree_setup(root, init_git=False)["ok"] is True
+    cache = root / ".rtree/.scratch/.tmp/cache"
+    for bucket in range(5):
+        directory = cache / f"bucket_{bucket:02d}"
+        directory.mkdir(parents=True)
+        for item in range(40):
+            (directory / f"entry_{item:03d}.bin").write_bytes(b"x")
+    (cache / "notes.md").write_text(
+        "[broken](missing.md)\n", encoding="utf-8"
+    )
+    (root / ".rtree/.tmp").mkdir(parents=True)
+    (root / ".rtree/.tmp/notes.md").write_text(
+        "[broken](missing.md)\n", encoding="utf-8"
+    )
+    (root / ".rtree/.misc").mkdir(parents=True)
+    (root / ".rtree/.misc/keep.md").write_text("# Keep\n", encoding="utf-8")
+    seen: list[str] = []
+    original = md.case_folding_collisions
+
+    def record(paths: list[str]) -> list[tuple[str, str]]:
+        seen.extend(paths)
+        return original(paths)
+
+    monkeypatch.setattr(engine._markdown, "case_folding_collisions", record)
+    started = time.perf_counter()
+    validated = engine.rtree_validate(root)
+    elapsed = time.perf_counter() - started
+    assert validated["ok"] is True, validated
+    assert validated["errors"] == []
+    assert elapsed < 5.0, elapsed
+    assert seen
+    assert ".rtree/.misc/keep.md" in seen
+    assert all(
+        ".scratch" not in path and "/.tmp/" not in path for path in seen
+    )
 
 
 @pytest.mark.parametrize(

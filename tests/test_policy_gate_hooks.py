@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
-from rtree_workflow import policy_gate
+from rtree_workflow import engine, policy_gate
 from helpers import commit_all, git_text, run_git, write_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +49,37 @@ def test_setup_installs_canonical_hooks_and_records_python(
         assert (hooks_dir / name).read_bytes() == (HOOKS / name).read_bytes()
     configured = git_text(clean_repo, "config", "--local", "--get", "rtree.python")
     assert Path(configured).resolve() == Path(sys.executable).resolve()
+
+
+def test_setup_preserves_custom_hooks_and_updates_managed_hooks(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "hooks"
+    repo.mkdir()
+    assert engine.rtree_setup(repo)["ok"] is True
+    hooks_dir = repo / ".git" / "hooks"
+    custom = hooks_dir / "pre-push"
+    custom_text = "#!/bin/sh\n# user custom hook\necho custom\n"
+    custom.write_text(custom_text, encoding="utf-8", newline="\n")
+    blocked = engine.rtree_setup(repo)
+    assert blocked["ok"] is False
+    assert "Hook content conflict" in blocked["error"]
+    assert custom.read_text(encoding="utf-8") == custom_text
+
+    previous = b"#!/bin/sh\n# previous managed rtree hook\n"
+    custom.write_bytes(previous)
+    manifest_path = repo / ".rtree" / ".manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["hooks_sha256"]["pre-push"] = hashlib.sha256(previous).hexdigest()
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    refreshed = engine.rtree_setup(repo)
+    assert refreshed["ok"] is True, refreshed
+    assert refreshed["hooks"]["installed"] == ["pre-push"]
+    assert custom.read_bytes() == (HOOKS / "pre-push").read_bytes()
 
 
 def _gate(monkeypatch, capsys, argv: list[str], stdin_text: str) -> tuple[int, str]:

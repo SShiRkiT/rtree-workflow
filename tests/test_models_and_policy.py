@@ -91,8 +91,9 @@ def test_default_manifest_is_valid_and_allows_dev_roots() -> None:
 @pytest.mark.parametrize(
     ("mutate", "match"),
     [
-        (lambda m: m.update(template_version="2.4.0"), "Legacy v2 manifest"),
+        (lambda m: m.update(template_version="2.4.0"), "template_version"),
         (lambda m: m.update(template_version="3.0.1"), "template_version"),
+        (lambda m: m.update(git_model="v2"), "git_model"),
         (lambda m: m.pop("publish_policy"), "publish_policy"),
         (lambda m: m.pop("workspace_hygiene"), "workspace_hygiene"),
         (lambda m: m["publish_policy"].update(extra=1), "unknown fields"),
@@ -127,19 +128,6 @@ def test_manifest_validation_rejects_bad_schema(mutate, match: str) -> None:
     mutate(manifest)
     with pytest.raises(WorkflowError, match=match):
         policy.validate_manifest(manifest)
-
-
-def test_legacy_v2_manifest_detection() -> None:
-    assert policy.is_legacy_v2_manifest({"template_version": "2.4.0"}) is True
-    assert policy.is_legacy_v2_manifest({"git_model": "v2"}) is True
-    assert policy.is_legacy_v2_manifest(
-        {"workspace_hygiene": {"registered_root_entries": []}}
-    ) is True
-    assert policy.is_legacy_v2_manifest(_valid_manifest()) is False
-    assert policy.is_legacy_v2_manifest(
-        {"template_version": "3.0.0", "git_model": "v2"}
-    ) is False
-    assert policy.is_legacy_v2_manifest("not-a-dict") is False
 
 
 def test_reverse_root_hygiene_blocks_only_core_five(tmp_path: Path) -> None:

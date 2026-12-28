@@ -46,7 +46,6 @@ from .models import (
 from .policy import (
     default_sections,
     detect_confusing_root_entries,
-    is_legacy_v2_manifest,
     scan_root,
     validate_manifest,
 )
@@ -64,7 +63,6 @@ _CORE_FORBIDDEN_ROOT_ENTRIES = (
     ".misc",
     ".tmp",
 )
-_LEGACY_DEFAULT_DENY_PATHS = ["docs/zh/**", ".codegraph/**"]
 _FOCUS_HEADING_RE = re.compile(r"current\s+focus|当前(?:研发)?焦点", re.I)
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 _STAGE_ID_RE = re.compile(r"(?<![A-Za-z0-9])M(\d+)(?![A-Za-z0-9])")
@@ -129,8 +127,6 @@ def _read_manifest(
             None,
             f"{MANIFEST_PATH} must contain a JSON object.",
         )
-    if is_legacy_v2_manifest(raw):
-        return "v2_legacy", raw, None
     try:
         validate_manifest(raw)
     except WorkflowError as error:
@@ -143,22 +139,6 @@ def _root_entry_names(value: object) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str) and item]
-
-
-def _clean_root_names(names: list[str]) -> list[str]:
-    """Drop root names that could not pass manifest validation."""
-    cleaned: list[str] = []
-    for name in names:
-        if (
-            not name
-            or name in (".", "..")
-            or any(ch in name for ch in "/\\*?[]\x00")
-            or (len(name) >= 2 and name[1] == ":")
-        ):
-            continue
-        if name not in cleaned:
-            cleaned.append(name)
-    return cleaned
 
 
 def _merge_names(names: list[str]) -> list[str]:
@@ -176,38 +156,24 @@ def _merge_names(names: list[str]) -> list[str]:
 def _exempt_root_entries(
     data: dict[str, Any] | None, status: str,
 ) -> list[str]:
-    """Read registered exempt root entries from a manifest."""
-    if not isinstance(data, dict):
+    """Read registered exempt root entries from a valid v3 manifest."""
+    if status != "v3" or not isinstance(data, dict):
         return []
     hygiene = data.get("workspace_hygiene")
     if not isinstance(hygiene, dict):
         return []
-    if status == "v3":
-        return _root_entry_names(hygiene.get("exempt_root_entries"))
-    if status == "v2_legacy":
-        names = _root_entry_names(
-            hygiene.get("registered_root_entries")
-        )
-        names.extend(_root_entry_names(
-            hygiene.get("exempt_root_entries")
-        ))
-        return _merge_names(names)
-    return []
+    return _root_entry_names(hygiene.get("exempt_root_entries"))
 
 
 def _manifest_publish_branch(
     data: dict[str, Any] | None, status: str,
 ) -> str | None:
     """Resolve and validate the publish branch declared by a manifest."""
-    if status not in ("v3", "v2_legacy"):
+    if status != "v3":
         return None
     if not isinstance(data, dict):
-        if status == "v3":
-            return DEFAULT_PUBLISH_BRANCH
-        return None
+        return DEFAULT_PUBLISH_BRANCH
     declared = data.get("publish_branch", DEFAULT_PUBLISH_BRANCH)
-    if status == "v2_legacy" and declared is None:
-        declared = DEFAULT_PUBLISH_BRANCH
     if not isinstance(declared, str) or not declared:
         _fail("Manifest field 'publish_branch' must be a non-empty string.")
     return git_ops.publish_branch_name({"publish_branch": declared})
@@ -299,9 +265,6 @@ def _effective_manifest(
     if status == "v3" and isinstance(data, dict):
         return deepcopy(data)
     sections = default_sections()
-    exempt: list[str] = []
-    if status == "v2_legacy":
-        exempt = _clean_root_names(_exempt_root_entries(data, status))
     return {
         "template_version": TEMPLATE_VERSION,
         "git_model": GIT_MODEL_V3,
@@ -315,7 +278,7 @@ def _effective_manifest(
             "forbidden_root_entries": list(
                 _CORE_FORBIDDEN_ROOT_ENTRIES
             ),
-            "exempt_root_entries": exempt,
+            "exempt_root_entries": [],
         },
     }
 
@@ -351,59 +314,6 @@ def _detect_publish_branch(root: Path) -> str:
     if candidate is not None:
         return candidate
     return DEFAULT_PUBLISH_BRANCH
-
-
-def _converged_publish_branch(
-    root: Path, state: ProjectState, old_publish: str,
-) -> tuple[str, str | None]:
-    """Return (target, base_commit) when converging to main is safe."""
-    target = DEFAULT_PUBLISH_BRANCH
-    if old_publish == target or state != "GitRepo":
-        return target, None
-    main_oid = git_ops.ref_commit(root, f"refs/heads/{target}")
-    if main_oid is not None:
-        try:
-            tree = git_ops.tree_contains_workflow_metadata(
-                root, f"refs/heads/{target}",
-            )
-            history = git_ops.history_contains_workflow_metadata(
-                root, main_oid,
-            )
-        except WorkflowError as error:
-            _fail(
-                f"Cannot converge publish branch to '{target}': {error}"
-            )
-        if tree or history:
-            leaked = ", ".join(sorted(set(tree) | set(history)))
-            _fail(
-                f"Cannot converge publish branch to '{target}': "
-                f"existing '{target}' branch contains workflow metadata "
-                f"({leaked})."
-            )
-        return target, None
-    old_oid = git_ops.ref_commit(root, f"refs/heads/{old_publish}")
-    if old_oid is None:
-        _fail(
-            f"Cannot converge publish branch to '{target}': neither "
-            f"'{target}' nor '{old_publish}' exists locally; create "
-            f"'{target}' first."
-        )
-    try:
-        tree = git_ops.tree_contains_workflow_metadata(root, old_oid)
-        history = git_ops.history_contains_workflow_metadata(
-            root, old_oid,
-        )
-    except WorkflowError as error:
-        _fail(
-            f"Cannot converge publish branch to '{target}': {error}"
-        )
-    if tree or history:
-        leaked = ", ".join(sorted(set(tree) | set(history)))
-        _fail(
-            f"Cannot converge publish branch to '{target}': "
-            f"'{old_publish}' contains workflow metadata ({leaked})."
-        )
-    return target, old_oid
 
 
 def _local_python(root: Path) -> str | None:
@@ -535,7 +445,7 @@ def _inspect(root: Path) -> _Result:
         if ancestor is not None:
             git_info["ancestor_root"] = str(ancestor)
     hooks_enabled = True
-    if status in ("v3", "v2_legacy") and isinstance(data, dict):
+    if status == "v3" and isinstance(data, dict):
         hooks_enabled = bool(data.get("hooks_enabled", True))
     try:
         hooks = _hook_report(
@@ -577,7 +487,6 @@ def _inspect(root: Path) -> _Result:
         "abs_path": str(local_path(root, MANIFEST_PATH)),
         "data": deepcopy(data) if isinstance(data, dict) else None,
         "error": manifest_error,
-        "legacy": status == "v2_legacy",
         "lang": (
             data.get("lang")
             if status == "v3" and isinstance(data, dict)
@@ -729,47 +638,12 @@ def _plan_documents(
     }
 
 
-def _migrate_publish_policy(
-    old_data: dict[str, Any] | None,
-) -> tuple[dict[str, Any], list[str]]:
-    """Convert a legacy v2 publish policy to v3 defaults."""
-    tips: list[str] = []
-    if not isinstance(old_data, dict):
-        return {"deny_paths": []}, tips
-    old_policy = old_data.get("publish_policy")
-    if not isinstance(old_policy, dict):
-        return {"deny_paths": []}, tips
-    if "deny_paths" in old_policy:
-        raw_deny = old_policy.get("deny_paths")
-        if not isinstance(raw_deny, list):
-            _fail(
-                "Legacy publish_policy.deny_paths must be a list of strings."
-            )
-        deny_paths = deepcopy(raw_deny)
-    else:
-        deny_paths = []
-    if deny_paths == _LEGACY_DEFAULT_DENY_PATHS:
-        deny_paths = []
-        tips.append(
-            "publish_policy.deny_paths was reset from the legacy default "
-            "['docs/zh/**', '.codegraph/**'] to []; configure it in "
-            f"{MANIFEST_PATH} if you want to exclude internal paths "
-            "from public releases."
-        )
-    policy: dict[str, Any] = {"deny_paths": deny_paths}
-    for key in ("allow_paths", "history_baseline"):
-        if key in old_policy and old_policy[key] is not None:
-            policy[key] = deepcopy(old_policy[key])
-    return policy, tips
-
-
 def _build_manifest(
     *,
     lang: Literal["en", "zh"],
     publish_branch: str,
     hooks_enabled: bool,
     hooks_sha256: dict[str, str],
-    old_status: str,
     old_data: dict[str, Any] | None,
     exempt_root_entries: list[str],
 ) -> tuple[Manifest, list[str]]:
@@ -777,7 +651,7 @@ def _build_manifest(
     tips: list[str] = []
     policy: dict[str, Any]
     forbidden = list(_CORE_FORBIDDEN_ROOT_ENTRIES)
-    if old_status == "v3" and isinstance(old_data, dict):
+    if isinstance(old_data, dict):
         old_manifest = Manifest.from_dict(cast(ManifestData, old_data))
         policy = deepcopy(dict(old_manifest.publish_policy))
         if not isinstance(policy.get("deny_paths"), list):
@@ -791,9 +665,6 @@ def _build_manifest(
             if key not in known:
                 known.add(key)
                 forbidden.append(name)
-    elif old_status == "v2_legacy":
-        policy, policy_tips = _migrate_publish_policy(old_data)
-        tips.extend(policy_tips)
     else:
         policy = {"deny_paths": []}
     hygiene: dict[str, Any] = {
@@ -852,7 +723,6 @@ def _setup(
     no_hooks: bool,
     publish_branch: str | None,
     root_resolutions: dict[str, _RootAction] | None,
-    converge_publish_branch: bool,
 ) -> _Result:
     """Execute setup planning, conflict negotiation, and application."""
     state = detect_state(root)
@@ -920,23 +790,14 @@ def _setup(
                 "resolve the conflict manually."
             )
     old_publish: str | None = None
-    if status in ("v3", "v2_legacy"):
+    if status == "v3":
         old_publish = _manifest_publish_branch(old_data, status)
-    converge_base: str | None = None
     if publish_branch is not None:
         desired = git_ops.publish_branch_name(
             {"publish_branch": publish_branch}
         )
     elif old_publish is not None:
-        if (
-            converge_publish_branch
-            and old_publish != DEFAULT_PUBLISH_BRANCH
-        ):
-            desired, converge_base = _converged_publish_branch(
-                root, state, old_publish,
-            )
-        else:
-            desired = old_publish
+        desired = old_publish
     else:
         desired = None
     git_repo = state == "GitRepo"
@@ -949,7 +810,7 @@ def _setup(
         resolved_publish = DEFAULT_PUBLISH_BRANCH
     hooks_enabled = (not no_hooks) and git_available
     previous_hooks: dict[str, str | tuple[str, ...]] = {}
-    if status in ("v3", "v2_legacy") and isinstance(old_data, dict):
+    if status == "v3" and isinstance(old_data, dict):
         raw_hashes = old_data.get("hooks_sha256")
         if isinstance(raw_hashes, dict):
             for key, value in raw_hashes.items():
@@ -986,8 +847,7 @@ def _setup(
         publish_branch=resolved_publish,
         hooks_enabled=hooks_enabled,
         hooks_sha256=hooks_sha256,
-        old_status=status,
-        old_data=old_data,
+        old_data=old_data if status == "v3" else None,
         exempt_root_entries=exempt_names,
     )
     manifest_path = local_path(root, MANIFEST_PATH)
@@ -1113,7 +973,6 @@ def _setup(
             },
             "manifest": {
                 "status": status,
-                "migrated_from_v2": status == "v2_legacy",
                 "path": MANIFEST_PATH,
                 "changed": manifest_changed,
                 "data": manifest.to_dict(),
@@ -1129,7 +988,6 @@ def _setup(
             raw_result = git_ops.init_v3_repo(
                 root,
                 publish_branch=desired,
-                base_commit=converge_base,
             )
         except WorkflowError as error:
             return _setup_failure(root, str(error), dry_run=False)
@@ -1235,8 +1093,7 @@ def _setup(
         publish_branch=resolved_publish,
         hooks_enabled=hooks_enabled,
         hooks_sha256=hooks_sha256,
-        old_status=status,
-        old_data=old_data,
+        old_data=old_data if status == "v3" else None,
         exempt_root_entries=exempt_names,
     )
     manifest_written = write_bytes(
@@ -1287,7 +1144,6 @@ def _setup(
         },
         "manifest": {
             "status": status,
-            "migrated_from_v2": status == "v2_legacy",
             "path": MANIFEST_PATH,
             "changed": manifest_written,
             "data": manifest.to_dict(),
@@ -1306,9 +1162,8 @@ def rtree_setup(
     no_hooks: bool = False,
     publish_branch: str | None = None,
     root_resolutions: dict[str, _RootAction] | None = None,
-    converge_publish_branch: bool = False,
 ) -> _Result:
-    """Initialize, adopt, refresh, or migrate a v3 rtree project."""
+    """Initialize, adopt, or refresh a v3 rtree project."""
     try:
         root = project_root(path)
         checked_lang = _normalize_lang(lang)
@@ -1321,7 +1176,6 @@ def rtree_setup(
             no_hooks=bool(no_hooks),
             publish_branch=publish_branch,
             root_resolutions=root_resolutions,
-            converge_publish_branch=bool(converge_publish_branch),
         )
     except _ERRORS as exc:
         return {
@@ -1357,7 +1211,7 @@ def _check_documents(
     if metadata is not None and metadata.is_dir():
         try:
             for path in files_under(
-                metadata, skip=(".scratch", ".git")
+                metadata, skip=(".scratch", ".tmp", ".git")
             ):
                 if path.suffix.lower() != ".md" or path in seen:
                     continue
@@ -1761,11 +1615,6 @@ def _validate(
             f"Missing manifest {MANIFEST_PATH}; run 'rtree setup' to "
             "initialize the project."
         )
-    elif status == "v2_legacy":
-        errors.append(
-            "Legacy v2 manifest detected; run 'rtree setup' to migrate "
-            f"it to manifest template_version {TEMPLATE_VERSION}."
-        )
     elif status == "invalid":
         errors.append(
             f"Invalid manifest {MANIFEST_PATH}: {manifest_error}; run "
@@ -1783,7 +1632,9 @@ def _validate(
         try:
             tree_paths = [
                 ".rtree/" + path.relative_to(metadata).as_posix()
-                for path in files_under(metadata, skip=(".git",))
+                for path in files_under(
+                    metadata, skip=(".scratch", ".tmp", ".git")
+                )
             ]
         except WorkflowError as error:
             errors.append(str(error))
@@ -1810,7 +1661,7 @@ def _validate(
             "move it under .rtree/ or exempt it via 'rtree setup'."
         )
     hooks_enabled = True
-    if status in ("v3", "v2_legacy") and isinstance(manifest_data, dict):
+    if status == "v3" and isinstance(manifest_data, dict):
         hooks_enabled = bool(manifest_data.get("hooks_enabled", True))
     git_info: _Result = {
         "repository": state == "GitRepo",
@@ -1837,7 +1688,7 @@ def _validate(
                     "run 'rtree setup' to create the two-branch topology."
                 )
             publish_name: str | None = None
-            if status in ("v3", "v2_legacy"):
+            if status == "v3":
                 try:
                     publish_name = _manifest_publish_branch(
                         manifest_data, status,
@@ -1875,7 +1726,7 @@ def _validate(
             else:
                 hooks_report = report
                 metrics["hooks_sha256"] = report["digests"]
-                if status in ("v3", "v2_legacy") and hooks_enabled:
+                if status == "v3" and hooks_enabled:
                     for name in report["missing"]:
                         errors.append(
                             f"Git hook is missing: {name}; run "

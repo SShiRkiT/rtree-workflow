@@ -69,6 +69,7 @@ class _PlanEntry:
     path: Path
     base: Path
     chain: tuple[Path, ...]
+    allow_host_redirect: bool = False
 
 
 def _normalize_targets(targets: Sequence[str]) -> list[str]:
@@ -118,6 +119,11 @@ def _normalize_root(value: str | Path | None, name: str) -> Path | None:
         raise WorkflowError(f"Invalid {name} path {value!r}: {exc}") from exc
 
 
+def _home_directory() -> Path:
+    """Return the user home directory used for user-level installs."""
+    return Path.home()
+
+
 def _path_chain(base: Path, parts: Sequence[str]) -> tuple[Path, ...]:
     """Return every destination component below base for safety checks."""
     current = base
@@ -136,18 +142,43 @@ def _build_plan(
     """Resolve every destination path before any filesystem mutation."""
     entries: list[_PlanEntry] = []
     if selected:
-        base = project_root if project_root is not None else Path.home()
+        base = project_root if project_root is not None else _home_directory()
+        allow_host_redirect = project_root is None
         for name in selected:
             host = _HOST_DIRECTORIES[name]
             chain = _path_chain(
                 base,
                 (host, "skills", _SKILL_DIRECTORY, _SKILL_FILENAME),
             )
-            entries.append(_PlanEntry(name, chain[-1], base, chain))
+            entries.append(
+                _PlanEntry(
+                    name,
+                    chain[-1],
+                    base,
+                    chain,
+                    allow_host_redirect=allow_host_redirect,
+                )
+            )
     if custom_dir is not None:
         chain = _path_chain(custom_dir, (_SKILL_DIRECTORY, _SKILL_FILENAME))
         entries.append(_PlanEntry("custom", chain[-1], custom_dir, chain))
     return entries
+
+
+def _require_redirect_directory(component: Path) -> None:
+    """Allow a user host root redirect only when it reaches a directory."""
+    try:
+        resolved = component.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise WorkflowError(
+            "Refusing to install the Skill through a dangling or "
+            f"unresolvable symlink or junction: {component}"
+        ) from exc
+    if not resolved.is_dir():
+        raise WorkflowError(
+            "Refusing to install the Skill through a symlink or junction "
+            f"that does not point to a directory: {component}"
+        )
 
 
 def _validate_plan(entries: Sequence[_PlanEntry]) -> None:
@@ -163,6 +194,9 @@ def _validate_plan(entries: Sequence[_PlanEntry]) -> None:
         last = len(entry.chain) - 1
         for index, component in enumerate(entry.chain):
             if is_redirect(component):
+                if index == 0 and entry.allow_host_redirect:
+                    _require_redirect_directory(component)
+                    continue
                 raise WorkflowError(
                     "Refusing to install the Skill through a symlink or "
                     f"junction: {component}"
@@ -217,6 +251,8 @@ def install_skills(
 
     Built-in targets (claude, cursor, codex, gemini, or all) are installed
     below ``project_root`` when provided, otherwise below the user home.
+    At user level only, a host root such as ``~/.claude`` may be a symlink
+    or junction to an existing directory; components below it stay strict.
     ``custom_dir`` additionally receives ``rtree-workflow/SKILL.md``. With
     neither targets nor a custom directory, all built-in hosts are used.
     Writes are atomic, UTF-8 with LF newlines, and idempotent; ``dry_run``

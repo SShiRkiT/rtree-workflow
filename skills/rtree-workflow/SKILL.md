@@ -7,7 +7,7 @@ description: Working agreement for repositories managed by rtree-workflow (a `.r
 
 Working agreement for repositories that track state under `.rtree/` and keep a clean publish branch beside the `rtree-workflow` development trunk. Load this skill before starting, resuming, or switching tasks, and before any direction change, milestone, commit, or release.
 
-Install the CLI with `pip install rtree-workflow` (or `pipx`/`uv`). Run `rtree --help` for the full command tree. An optional MCP server with four tools is available via `rtree mcp` or `rtree-mcp`; every tool requires an explicit `path`.
+Install the CLI from GitHub with `uv tool install git+https://github.com/SShiRkiT/rtree-workflow.git` (or `pipx`/`pip`). Run `rtree --help` for the full command tree. An optional MCP server with four tools is available via `rtree mcp` or `rtree-mcp`; every tool requires an explicit `path`.
 
 ## 1. Progressive Reading
 
@@ -68,15 +68,15 @@ Default to the CLI; it prints a concise English summary, or machine-readable JSO
 | Task | CLI | MCP (optional) |
 | --- | --- | --- |
 | Inspect state | `rtree inspect [path]` | `rtree_inspect(path)` |
-| Set up or adopt a repo | `rtree setup [path] [--lang en|zh] [--dry-run] [--no-hooks] [--no-git] [--publish-branch NAME]` | — |
+| Set up or adopt a repo | `rtree setup [path] [--lang en\|zh] [--dry-run] [--no-hooks] [--no-git] [--publish-branch NAME] [--migrate-root NAME] [--exempt-root NAME]` | — |
 | Validate | `rtree validate [path]` | `rtree_validate(path)` |
-| Publish clean tree | `rtree publish [path] -m MSG [--version V] [--source REF] [--upstream-commit REF] [--strategy ff_only|allow_clean_merge] [--allow-dirty] [--dry-run]` | `rtree_publish(path, message?, source?, version?, upstream_commit?, strategy?, allow_dirty?, dry_run?)` |
+| Publish clean tree | `rtree publish [path] -m MSG [--version V] [--source REF] [--upstream-commit REF] [--strategy ff_only\|allow_clean_merge] [--allow-dirty] [--dry-run]` | `rtree_publish(path, message?, source?, version?, upstream_commit?, strategy?, allow_dirty?, dry_run?)` |
 | Push safely | `rtree push [path] <remote> [--version V] [--remote-branch NAME] [--dry-run]` | — (never auto-push) |
-| Close a branch | `rtree branch close [path] --branch NAME --mode merged|abandoned [--reason TEXT] [--keep-tag] [--dry-run] [--confirmed] [--confirm-token TOKEN]` | `rtree_close_branch(path, branch, mode, reason?, superseded_by?, keep_tag?, dry_run?, confirmed?, confirm_token?)` |
+| Close a branch | `rtree branch close [path] --branch NAME --mode merged\|abandoned [--reason TEXT] [--superseded-by ADR] [--keep-tag] [--dry-run] [--confirmed] [--confirm-token TOKEN]` | `rtree_close_branch(path, branch, mode, reason?, superseded_by?, keep_tag?, dry_run?, confirmed?, confirm_token?)` |
 | Fold old stages | `rtree state fold [path] [--keep-recent N] [--dry-run]` | — |
-| Install this skill | `rtree install-skills [--target claude|cursor|codex|gemini|all] [--project PATH] [--dir PATH] [--dry-run]` | — |
+| Install this skill | `rtree install-skills [--target claude\|cursor\|codex\|gemini\|all] [--project PATH] [--dir PATH] [--dry-run]` | — |
 
-Exit codes: `0` success, `1` failure, `2` needs decision or confirmation. All write operations support `dry_run`. Only irreversible branch abandonment keeps `confirmed=true` plus `confirm_token`.
+Exit codes: `0` success (including successful `--dry-run` previews that need no user decision), `1` failure or validation error, `2` needs decision or confirmation (check `needs_decision` / `needs_confirmation` in `--json` output). All write operations support `dry_run`. Only irreversible branch abandonment keeps `confirmed=true` plus `confirm_token`.
 
 ## 4. Branches, Setup, and Publishing
 
@@ -84,7 +84,7 @@ Exit codes: `0` success, `1` failure, `2` needs decision or confirmation. All wr
 - Short-lived branches (`feat/*`, `fix/*`, `refactor/*`) branch from `rtree-workflow` and update only their own spec. Close them with `rtree branch close`:
   - `--mode merged`: verifies the branch tip is an ancestor of `rtree-workflow`, then deletes the branch; `--keep-tag` also creates `archive/<branch>`.
   - `--mode abandoned`: requires a non-empty `--reason`, a `--dry-run` preview, and `--confirmed --confirm-token TOKEN`; atomically creates an annotated `refs/tags/archive/abandoned/<branch>/<tip_oid>` tag, then deletes the branch.
-- `rtree setup` initializes or adopts a repository, renders `.rtree/` templates in `en` or `zh`, installs the cross-platform `pre-push` and `pre-merge-commit` hooks, records `rtree.python`, and upgrades v2 manifests in place. If setup returns `needs_decision: true` for root directories such as `.scratch`, `.state-files`, `.decisions-files`, `.misc`, or `.tmp`, ask the user for each: migrate it into `.rtree/<name>` or exempt it in place, then rerun with `--migrate-root NAME` or `--exempt-root NAME` (JSON: `root_resolutions`).
+- `rtree setup` initializes or adopts a repository, renders `.rtree/` templates in `en` or `zh`, installs the cross-platform `pre-push` and `pre-merge-commit` hooks, and records `rtree.python`. If setup returns `needs_decision: true` for root directories such as `.scratch`, `.state-files`, `.decisions-files`, `.misc`, or `.tmp`, ask the user for each: migrate it into `.rtree/<name>` or exempt it in place, then rerun with `--migrate-root NAME` or `--exempt-root NAME` (JSON: `root_resolutions`).
 - Publish SOP: commit on `rtree-workflow`; run `rtree validate`; run `rtree publish --dry-run` and review the public tree, violations, file counts, `pending_commits`, and `message_warnings`; write a Conventional Commit message for public readers; after approval run `rtree publish -m MSG` (add `--version V` to tag). Never rewrite public history; the publish commit carries `Rtree-Source: <source_oid>`.
 - Push SOP: after approval run `rtree push <remote> --version V`. It pushes only `<publish_branch>:<remote_branch>` and the selected tag, never `--tags`. Private backup remotes registered in `rtree.privateBackupRemote` accept the full development history; any other remote is treated as public and audited.
 - Hotfix SOP: branch `hotfix/*` from the public publish commit (or its `Rtree-Source` commit), fix, publish with `--source hotfix/...`, then merge the fix back into `rtree-workflow`.

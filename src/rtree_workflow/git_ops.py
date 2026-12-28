@@ -18,7 +18,6 @@ from .history_policy import checked_history_baseline
 from .models import (
     ARCHIVE_TAG_PREFIX,
     DEFAULT_PUBLISH_BRANCH,
-    GIT_MODEL_V3,
     HOOK_NAMES,
     MANIFEST_PATH,
     PRIVATE_BACKUP_REMOTE_CONFIG,
@@ -1207,11 +1206,6 @@ def publish_manifest(root: Path, workflow_oid: str) -> dict:
         raise WorkflowError(
             f"Invalid publish policy on the development branch: {exc}"
         ) from exc
-    if manifest.get("git_model") != GIT_MODEL_V3:
-        raise WorkflowError(
-            "The committed manifest is not a v3 manifest; run 'rtree setup' "
-            "to migrate it."
-        )
     publish_branch_name(manifest)
     return manifest
 

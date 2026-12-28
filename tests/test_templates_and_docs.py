@@ -94,7 +94,8 @@ def test_single_canonical_skill_is_plain_english() -> None:
 def test_readme_and_docs_have_no_dead_links_or_internal_jargon() -> None:
     public_paths = [
         "README.md", "README.zh-CN.md", "LICENSE", "mcp-config.example.json",
-        "docs/integrations/codegraph.md", "skills/rtree-workflow/SKILL.md",
+        "docs/install.md", "docs/integrations/codegraph.md",
+        "skills/rtree-workflow/SKILL.md",
     ]
     public_files = {
         rel: (REPO_ROOT / rel).read_bytes()

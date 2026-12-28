@@ -364,21 +364,7 @@ def placeholders(text: str) -> list[tuple[int, str]]:
 
 def case_folding_collisions(paths: Iterable[str]) -> list[tuple[str, str]]:
     """Detect path pairs that collide under Unicode case folding."""
-    variants: dict[str, dict[str, list[str]]] = {}
-    pairs: list[tuple[str, str]] = []
-    seen_pairs: set[tuple[str, str]] = set()
-
-    def add_pair(first: str, second: str) -> None:
-        if first == second:
-            return
-        dedupe_key = (
-            (first, second) if first <= second else (second, first)
-        )
-        if dedupe_key in seen_pairs:
-            return
-        seen_pairs.add(dedupe_key)
-        pairs.append((first, second))
-
+    variants: dict[str, dict[str, set[str]]] = {}
     for raw in paths:
         if not isinstance(raw, str) or not raw:
             continue
@@ -386,21 +372,29 @@ def case_folding_collisions(paths: Iterable[str]) -> list[tuple[str, str]]:
         norm = posixpath.normpath(normalized)
         if norm in ("", "."):
             continue
-        parts = [part for part in norm.split("/") if part != ""]
         prefix = ""
-        for part in parts:
+        for part in norm.split("/"):
+            if not part:
+                continue
             prefix = f"{prefix}/{part}" if prefix else part
-            folded = prefix.casefold()
-            bucket = variants.setdefault(folded, {})
-            for other_prefix, other_paths in list(bucket.items()):
-                if other_prefix == prefix:
-                    continue
-                for other_path in other_paths:
-                    add_pair(other_path, raw)
-            current = bucket.setdefault(prefix, [])
-            if raw not in current:
-                current.append(raw)
-    return pairs
+            bucket = variants.setdefault(prefix.casefold(), {})
+            bucket.setdefault(prefix, set()).add(raw)
+    pairs: set[tuple[str, str]] = set()
+    for bucket in variants.values():
+        if len(bucket) < 2:
+            continue
+        items = list(bucket.items())
+        for index, (_, first_paths) in enumerate(items):
+            for _, second_paths in items[index + 1:]:
+                for first in first_paths:
+                    for second in second_paths:
+                        if first == second:
+                            continue
+                        pairs.add(
+                            (first, second) if first <= second
+                            else (second, first)
+                        )
+    return sorted(pairs)
 
 
 def parse_explicit_state(value: str) -> str | None:
