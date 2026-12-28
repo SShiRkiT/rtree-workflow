@@ -1,6 +1,6 @@
 # ADR-0006：持续同步门禁、校验增强与差异诊断
 
-**状态：** Accepted。\
+**状态：** Superseded by [ADR-0013](<0013-v3-architecture-and-oss-rebuild.md>)。\
 **回退基线：** `release-base/v2.0.0`。\
 **关联阶段：** [M04 持续同步门禁、校验增强与同步诊断](<../.state-files/M04-sync-gates-and-check/_stage.md>)。\
 
@@ -10,7 +10,7 @@
 
 ## 核心决策
 
-1. **独立 Skill 承载完整同步规范。** 新增正式的 [rtree-workflow Skill](<../../skills/rtree-workflow/SKILL.md>)，并随模板复制到目标项目的 [`.rtree/.misc/.skill/rtree-workflow/SKILL.md`](<../../templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md>)，完整沉淀读时机、事件驱动写时机、四类文档即时写入触发矩阵、主从分工与收尾核验门禁；规范不依赖外部 Persona 或 preset 才能生效。
+1. **独立 Skill 承载完整同步规范。** 新增正式的 [rtree-workflow Skill](<../../skills/rtree-workflow/SKILL.md>)，并随模板复制到目标项目的 `.rtree/.misc/.skill/rtree-workflow/SKILL.md`（`../../templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md`），完整沉淀读时机、事件驱动写时机、四类文档即时写入触发矩阵、主从分工与收尾核验门禁；规范不依赖外部 Persona 或 preset 才能生效。
 2. **入口文档保持精简指向。** 根 `AGENTS.md` 与 `templates/root/AGENTS.md.tpl` 只保留流程/指向定位，清理仅面向“新会话”的措辞，并增加极简强制指向，要求应用 rtree-workflow 的主代理主动使用 `skill` 工具读取独立 `rtree-workflow` Skill；不在入口复制完整同步细则。
 3. **增强 `rtree_validate`。** 对 `STATE.md` 与阶段/功能详档、`DECISION.md` 与 ADR 文件执行双向结构化交叉核对，识别状态漂移、孤儿节点、断链、缺失索引和反向未登记项；`validate --diff` 只提供轻量差异提醒，不自动修复。
 4. **新增只读 `rtree_sync_check`。** 在 Engine、CLI、MCP 三层提供一致的同步诊断结果，汇总文档索引、状态、ADR、模板指纹和工作区差异；工具不得提交、切分支或修改任何文件。
@@ -21,7 +21,7 @@
 | 范围 | 影响 |
 | --- | --- |
 | 入口与模板 | 根入口和模板保持精简，仅提供流程路由并强制指向独立 Skill；不再承载完整同步矩阵和门禁细则。 |
-| 独立同步规范 | [母库 rtree-workflow Skill](<../../skills/rtree-workflow/SKILL.md>)；目标项目本地兜底 [Skill](<../../templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md>) 作为读写时机、四类文档矩阵、主从责任与收尾核验的详细权威载体。 |
+| 独立同步规范 | [母库 rtree-workflow Skill](<../../skills/rtree-workflow/SKILL.md>)；目标项目本地兜底 Skill（`../../templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md`） 作为读写时机、四类文档矩阵、主从责任与收尾核验的详细权威载体。 |
 | 概览与生成 | `OVERVIEW.md`、模板概览、Markdown 生成器和 `rtree-init` Skill 只需说明边界并指向独立规范，避免多处复制产生漂移。 |
 | 校验引擎 | `rtree_validate` 增加状态/ADR 双向核对；`validate --diff` 增加只读提醒，不改变正式错误门禁。 |
 | 工具协议 | 新增 `rtree_sync_check` Engine、CLI、MCP 入口；所有 MCP 描述符受 `<150 tokens` 限制。 |

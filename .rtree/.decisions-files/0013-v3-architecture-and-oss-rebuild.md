@@ -1,10 +1,10 @@
 # ADR-0013：v3.0.0 架构精简、CLI 优先与开源通用化重构
 
-**状态：** 已接受（Accepted）\
+**状态：** 已采纳并落地（Accepted & Implemented）。\
 **日期：** 2026-12-28\
 **决策者：** rtree-workflow 维护者\
 **回退基线：** `b22d1e71a2ef9d2bfcba963643fee10388b1d956`（`rtree-workflow` HEAD，v2.4.0 之后）\
-**演进关系：** 拟在 M14 验收后取代 ADR-0006（`<150 tokens` 硬预算与独立 `rtree_sync_check`）、ADR-0011（核心捆绑 CodeGraph）；修订 ADR-0004、ADR-0005、ADR-0007、ADR-0009、ADR-0012。
+**演进关系：** 在 M14 中取代 ADR-0006（`<150 tokens` 硬预算与独立 `rtree_sync_check`）、ADR-0011（核心捆绑 CodeGraph）；修订 ADR-0004、ADR-0005、ADR-0007、ADR-0009、ADR-0012。\
 
 ## 背景与问题
 

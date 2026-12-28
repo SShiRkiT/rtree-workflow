@@ -1,1725 +1,2269 @@
-"""Public deterministic operations for R-Tree projects."""
+"""Public orchestration for v3 setup, validation, folding, and release."""
+
+from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
+import shutil
 import stat
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
-from . import _markdown, git_ops
-from .policy import audit_paths, default_sections, scan_root, validate_manifest
+from . import _markdown, branch_archive, git_ops
 from ._files import (
     documents,
     files_under,
     hook_templates,
+    is_redirect,
+    language_template_root,
     local_path,
     render,
     sha256,
-    template_root,
     write_bytes,
 )
-from .detector import detect, project_root
-from .git_ops import (
-    assert_git_root,
-    current_branch,
-    find_ancestor_git_root,
-    hook_digests,
-    hooks_directory,
-    install_hooks,
-    plan_hooks,
-    ref_commit,
-    snapshot_to_workflow_branch,
-)
+from .detector import detect_state, project_root
 from .models import (
-    GIT_MODEL_V1,
-    GIT_MODEL_V2,
+    DEFAULT_PUBLISH_BRANCH,
+    GIT_MODEL_V3,
     HOOK_NAMES,
     LINE_LIMITS,
     MANIFEST_PATH,
-    PUBLISH_BRANCH,
-    PUBLISH_REF,
+    PYTHON_CONFIG_KEY,
     REQUIRED_FILES,
-    SKILL_DIR,
     TEMPLATE_VERSION,
     WORKFLOW_BRANCH,
     WORKFLOW_REF,
-    WORKFLOW_SKILL,
     Manifest,
     ManifestData,
-    Migration,
-    Mode,
-    ProjectFacts,
+    ProjectState,
     PublishPolicyData,
+    WorkspaceHygieneData,
     WorkflowError,
 )
-
-SNAPSHOT_MESSAGE = "chore(rtree): snapshot workflow metadata"
+from .policy import (
+    default_sections,
+    detect_confusing_root_entries,
+    is_legacy_v2_manifest,
+    scan_root,
+    validate_manifest,
+)
 
 _Result = dict[str, Any]
-_ERRORS = (OSError, UnicodeError, WorkflowError, ValueError)
-_DRAFTS = (".scratch", ".misc", ".git")
-_SCRATCH_IGNORE = ".rtree/.scratch/.gitignore"
-_TOPIC_PREFIXES = ("feat/", "fix/", "refactor/", "hotfix/")
-_METADATA_PATHS = ("AGENTS.md", ".rtree")
-_V1_TEMPLATE_VERSION = "1.0.0"
-_V1_AGENTS_HASH = (
-    "4356d7c0dd2a5d351287fd58c531c62bfae474116df5a04cdb660fea583edc61"
+_ERRORS = (
+    OSError, UnicodeError, ValueError, WorkflowError, shutil.Error,
 )
-_V1_HOOK_HASHES = {
-    "pre-merge-commit": (
-        "7697984e899ed80b338d5a9e2664dd7acda552c236384f7cd2aaca47fa012ae6"
-    ),
-    "pre-push": (
-        "65cd47617406123b9feea731adb259a62d28a2d65aff88caea5650b84277ba04"
-    ),
-}
+_ROOT_ACTIONS = ("migrate", "exempt")
+_RootAction = Literal["migrate", "exempt"]
+_CORE_FORBIDDEN_ROOT_ENTRIES = (
+    ".scratch",
+    ".state-files",
+    ".decisions-files",
+    ".misc",
+    ".tmp",
+)
+_LEGACY_DEFAULT_DENY_PATHS = ["docs/zh/**", ".codegraph/**"]
+_FOCUS_HEADING_RE = re.compile(r"current\s+focus|当前(?:研发)?焦点", re.I)
+_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+_STAGE_ID_RE = re.compile(r"(?<![A-Za-z0-9])M(\d+)(?![A-Za-z0-9])")
+_STATE_LINK_RE = re.compile(
+    r"\]\(\s*(?:<)?([^)>]*\.state-files/[^)>]+?)(?:>)?\s*\)"
+)
+_DECISION_LINK_RE = re.compile(
+    r"\]\(\s*(?:<)?([^)>]*\.decisions-files/[^)>]+?)(?:>)?\s*\)"
+)
+_ADR_NUMBER_RE = re.compile(r"ADR[-–—]?(\d{4})", re.IGNORECASE)
+_DETAIL_STATUS_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?\*\*(?:Status|状态|当前状态)"
+    r"(?:\*\*\s*[:：]?|[:：]\*\*)\s*(.+?)\s*$"
+    r"",
+    re.IGNORECASE,
+)
+_ADR_STATUS_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?\*\*(?:Status|状态)"
+    r"(?:\*\*\s*[:：]?|[:：]\*\*)\s*(.+?)\s*$"
+    r"",
+    re.IGNORECASE,
+)
+_TABLE_SEPARATOR_RE = re.compile(r"^:?-{2,}:?$")
+_ARCHIVED_HEADING_RE = re.compile(
+    r"superseded|rolled[\s_-]*back|archived|已推翻|废弃|归档",
+    re.IGNORECASE,
+)
 
 
-_V2_LEGACY_HOOK_HASHES = {
-    "pre-merge-commit": "8862b76a8cf370e7823b55b83f7801b3ce6da425ef00e07fb8c6b19ca0fa5f91",
-    "pre-push": "58142249d36bf7758e36a1daeb2d126590f9781a192df2942c8d6cd5c93f50bb",
-}
-
-_M05_HOOK_HASHES = {
-    "pre-merge-commit": (
-        "27e06ae80d777a9b71050e2a1b9dced67faaf86021ba0823c4b10576924f4385"
-    ),
-    "pre-push": (
-        "094e401bbb7fa6c9c9d09b7981b73f78da0f68e3439828388e4ef8a412ced23f"
-    ),
-}
+def _fail(message: str) -> None:
+    """Raise a workflow error with a user-facing explanation."""
+    raise WorkflowError(message)
 
 
-def _policy_sections(previous: _Result, status: str) -> dict[str, dict[str, object]]:
-    """Fill missing sections only in a new or known legacy manifest."""
-    if status == "invalid":
-        raise WorkflowError(f"清单无效，请人工修复：{MANIFEST_PATH}")
-    version = previous.get("template_version")
-    sections = default_sections()
-    if status == "present":
-        if version == TEMPLATE_VERSION:
-            validate_manifest(previous)
-        elif version not in (_V1_TEMPLATE_VERSION, "2.0.0"):
-            raise WorkflowError(f"不支持升级清单模板版本：{version!r}")
-        for name in sections:
-            if name in previous:
-                sections[name] = previous[name]
-    validate_manifest({"template_version": TEMPLATE_VERSION, **sections})
-    return sections
+def _normalize_lang(lang: object) -> Literal["en", "zh"]:
+    """Validate and narrow the template language argument."""
+    if lang not in ("en", "zh"):
+        _fail(f"Unsupported lang: {lang!r}; expected 'en' or 'zh'.")
+    return cast(Literal["en", "zh"], lang)
 
 
-def _manifest(root: Path) -> tuple[_Result, str]:
+def _read_manifest(
+    root: Path,
+) -> tuple[str, dict[str, Any] | None, str | None]:
+    """Return manifest status, raw data, and parse error for a root."""
     path = local_path(root, MANIFEST_PATH)
     if not path.exists():
-        return {}, "missing"
+        return "missing", None, None
     if not path.is_file():
-        raise WorkflowError(f"清单路径不是普通文件：{MANIFEST_PATH}")
+        return "invalid", None, f"{MANIFEST_PATH} is not a file."
     try:
-        return git_ops.decode_manifest(path.read_bytes()), "present"
-    except (ValueError, WorkflowError):
-        return {}, "invalid"
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError) as error:
+        return (
+            "invalid",
+            None,
+            f"Cannot parse {MANIFEST_PATH}: {error}",
+        )
+    if not isinstance(raw, dict):
+        return (
+            "invalid",
+            None,
+            f"{MANIFEST_PATH} must contain a JSON object.",
+        )
+    if is_legacy_v2_manifest(raw):
+        return "v2_legacy", raw, None
+    try:
+        validate_manifest(raw)
+    except WorkflowError as error:
+        return "invalid", raw, str(error)
+    return "v3", raw, None
 
 
-def _hashes(value: Any) -> dict[str, str]:
-    if not isinstance(value, dict):
-        return {}
-    return {key: digest for key, digest in value.items()
-            if isinstance(key, str) and isinstance(digest, str)}
-
-
-def _migration_history(value: Any) -> list[Migration]:
+def _root_entry_names(value: object) -> list[str]:
+    """Return only string entries from a root-name list."""
     if not isinstance(value, list):
         return []
-    history: list[Migration] = []
-    for item in value:
-        if not isinstance(item, dict):
+    return [item for item in value if isinstance(item, str) and item]
+
+
+def _clean_root_names(names: list[str]) -> list[str]:
+    """Drop root names that could not pass manifest validation."""
+    cleaned: list[str] = []
+    for name in names:
+        if (
+            not name
+            or name in (".", "..")
+            or any(ch in name for ch in "/\\*?[]\x00")
+            or (len(name) >= 2 and name[1] == ":")
+        ):
             continue
-        source, dest, digest = (item.get(key) for key in (
-            "source", "destination", "sha256"
+        if name not in cleaned:
+            cleaned.append(name)
+    return cleaned
+
+
+def _merge_names(names: list[str]) -> list[str]:
+    """Deduplicate root entry names case-insensitively, keeping order."""
+    merged: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        if not name or name.casefold() in seen:
+            continue
+        seen.add(name.casefold())
+        merged.append(name)
+    return merged
+
+
+def _exempt_root_entries(
+    data: dict[str, Any] | None, status: str,
+) -> list[str]:
+    """Read registered exempt root entries from a manifest."""
+    if not isinstance(data, dict):
+        return []
+    hygiene = data.get("workspace_hygiene")
+    if not isinstance(hygiene, dict):
+        return []
+    if status == "v3":
+        return _root_entry_names(hygiene.get("exempt_root_entries"))
+    if status == "v2_legacy":
+        names = _root_entry_names(
+            hygiene.get("registered_root_entries")
+        )
+        names.extend(_root_entry_names(
+            hygiene.get("exempt_root_entries")
         ))
-        if isinstance(source, str) and isinstance(dest, str):
-            if isinstance(digest, str):
-                history.append({
-                    "source": source,
-                    "destination": dest,
-                    "tracked": item.get("tracked") is True,
-                    "sha256": digest,
-                })
-    return history
+        return _merge_names(names)
+    return []
 
 
-def _git_model(manifest: _Result) -> str:
-    model = manifest.get("git_model", GIT_MODEL_V1)
-    if model not in (GIT_MODEL_V1, GIT_MODEL_V2):
-        raise WorkflowError(f"清单中的 Git 模型无效：{model!r}")
-    return model
+def _manifest_publish_branch(
+    data: dict[str, Any] | None, status: str,
+) -> str | None:
+    """Resolve and validate the publish branch declared by a manifest."""
+    if status not in ("v3", "v2_legacy"):
+        return None
+    if not isinstance(data, dict):
+        if status == "v3":
+            return DEFAULT_PUBLISH_BRANCH
+        return None
+    declared = data.get("publish_branch", DEFAULT_PUBLISH_BRANCH)
+    if status == "v2_legacy" and declared is None:
+        declared = DEFAULT_PUBLISH_BRANCH
+    if not isinstance(declared, str) or not declared:
+        _fail("Manifest field 'publish_branch' must be a non-empty string.")
+    return git_ops.publish_branch_name({"publish_branch": declared})
 
 
-def _managed_documents() -> dict[str, Path]:
-    """Return generated templates plus the optional workflow Skill asset."""
-    result = documents()
-    skill = template_root() / ".rtree/.misc/.skill/rtree-workflow/SKILL.md"
-    if skill.is_file():
-        result[WORKFLOW_SKILL] = skill
-    return result
+def _manifest_bytes(manifest: Manifest) -> bytes:
+    """Serialize a v3 manifest deterministically with a final newline."""
+    text = json.dumps(
+        manifest.to_dict(),
+        indent=2,
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return (text + "\n").encode("utf-8")
 
 
-def _template_hashes() -> dict[str, str]:
+def _canonical_hook_digests() -> dict[str, str]:
+    """Return canonical hook template digests keyed by hook name."""
     return {
-        name: sha256(file.read_bytes())
-        for name, file in _managed_documents().items()
+        name: sha256(content)
+        for name, content in hook_templates().items()
     }
 
 
-def _manifest_data(
-    previous: _Result,
-    hooks: dict[str, str],
-    *,
-    git_model: str = GIT_MODEL_V2,
-    migrations: list[Migration] | None = None,
-    managed_agents: bool | None = None,
-    policy_sections: dict[str, dict[str, object]] | None = None,
-) -> ManifestData:
-    records = _migration_history(previous.get("migrated_rules"))
-    for migration in migrations or []:
-        if not any(
-            item["source"] == migration["source"]
-            and item["sha256"] == migration["sha256"]
-            for item in records
-        ):
-            records.append(migration)
-    sections = policy_sections if policy_sections is not None else _policy_sections(
-        previous, "present" if previous else "missing",
-    )
-    return Manifest(
-        template_version=TEMPLATE_VERSION,
-        branch=WORKFLOW_BRANCH,
-        hooks_sha256=hooks,
-        migrated_rules=records,
-        managed_agents=(
-            previous.get("managed_agents") is True
-            if managed_agents is None else managed_agents
-        ),
-        templates_sha256=_template_hashes(),
-        git_model=git_model,
-        publish_branch=PUBLISH_BRANCH if git_model == GIT_MODEL_V2 else "",
-        publish_policy=cast(PublishPolicyData, sections["publish_policy"]),
-        workspace_hygiene=sections["workspace_hygiene"],
-    ).to_dict()
-
-
-def _json_bytes(value: object) -> bytes:
-    return (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
-            + "\n").encode("utf-8")
-
-
-def _digest_optional(path: Path) -> str | None:
-    return sha256(path.read_bytes()) if path.is_file() else None
-
-
-def _is_spec_repository(root: Path) -> bool:
-    agents = local_path(root, "AGENTS.md")
-    template = root / "templates/root/AGENTS.md.tpl"
-    if not agents.is_file() or not template.is_file():
+def _is_executable(path: Path) -> bool:
+    """Report whether a hook is executable on platforms that enforce it."""
+    if os.name == "nt":
+        return True
+    try:
+        return bool(path.stat().st_mode & stat.S_IXUSR)
+    except OSError:
         return False
-    return "规范母库" in agents.read_bytes().decode("utf-8", errors="replace")
 
 
-def _branch_archive_inventory(root: Path) -> _Result:
-    """Read archive records through the lazily loaded archive core."""
-    from .branch_archive import inspect_archives
+def _hook_report(root: Path, *, git_repo: bool, enabled: bool) -> _Result:
+    """Summarize hook installation status for inspect and validate."""
+    report: _Result = {
+        "enabled": enabled,
+        "status": "disabled",
+        "installed": [],
+        "drifted": [],
+        "missing": [],
+        "not_executable": [],
+        "directory": None,
+        "digests": {},
+    }
+    if not enabled:
+        if git_repo:
+            try:
+                report["directory"] = str(
+                    git_ops.hooks_directory(root)
+                )
+                report["digests"] = git_ops.hook_digests(root)
+            except (WorkflowError, OSError):
+                pass
+        return report
+    if not git_repo:
+        report["status"] = "missing"
+        report["missing"] = list(HOOK_NAMES)
+        return report
+    canonical = _canonical_hook_digests()
+    directory = git_ops.hooks_directory(root)
+    digests = git_ops.hook_digests(root)
+    report["directory"] = str(directory)
+    report["digests"] = digests
+    for name in HOOK_NAMES:
+        digest = digests.get(name)
+        if digest is None:
+            report["missing"].append(name)
+        elif digest != canonical[name]:
+            report["drifted"].append(name)
+        elif not _is_executable(directory / name):
+            report["not_executable"].append(name)
+        else:
+            report["installed"].append(name)
+    if report["missing"]:
+        report["status"] = "missing"
+    elif report["drifted"] or report["not_executable"]:
+        report["status"] = "drifted"
+    else:
+        report["status"] = "installed"
+    return report
 
-    return inspect_archives(root)
+
+def _effective_manifest(
+    data: dict[str, Any] | None, status: str,
+) -> dict[str, Any]:
+    """Return a valid scan manifest for workspace hygiene checks."""
+    if status == "v3" and isinstance(data, dict):
+        return deepcopy(data)
+    sections = default_sections()
+    exempt: list[str] = []
+    if status == "v2_legacy":
+        exempt = _clean_root_names(_exempt_root_entries(data, status))
+    return {
+        "template_version": TEMPLATE_VERSION,
+        "git_model": GIT_MODEL_V3,
+        "branch": WORKFLOW_BRANCH,
+        "publish_branch": DEFAULT_PUBLISH_BRANCH,
+        "lang": "en",
+        "hooks_enabled": True,
+        "hooks_sha256": {},
+        "publish_policy": deepcopy(sections["publish_policy"]),
+        "workspace_hygiene": {
+            "forbidden_root_entries": list(
+                _CORE_FORBIDDEN_ROOT_ENTRIES
+            ),
+            "exempt_root_entries": exempt,
+        },
+    }
+
+
+def _detect_publish_branch(root: Path) -> str:
+    """Read-only mirror of the git_ops publish-branch detection."""
+    workflow_oid = git_ops.ref_commit(root, WORKFLOW_REF)
+    if workflow_oid is not None:
+        try:
+            manifest = git_ops.committed_manifest(root, workflow_oid)
+        except (ValueError, WorkflowError):
+            manifest = None
+        if isinstance(manifest, dict):
+            declared = manifest.get("publish_branch")
+            if (
+                isinstance(declared, str)
+                and declared
+                and declared != WORKFLOW_BRANCH
+                and git_ops.ref_commit(
+                    root, f"refs/heads/{declared}"
+                ) is not None
+            ):
+                return declared
+    current = git_ops.current_branch(root)
+    candidate = (
+        current if current and current != WORKFLOW_BRANCH else None
+    )
+    for name in ("main", "master", candidate, "repo-publish"):
+        if not name or name == WORKFLOW_BRANCH:
+            continue
+        if git_ops.ref_commit(root, f"refs/heads/{name}") is not None:
+            return name
+    if candidate is not None:
+        return candidate
+    return DEFAULT_PUBLISH_BRANCH
+
+
+def _converged_publish_branch(
+    root: Path, state: ProjectState, old_publish: str,
+) -> tuple[str, str | None]:
+    """Return (target, base_commit) when converging to main is safe."""
+    target = DEFAULT_PUBLISH_BRANCH
+    if old_publish == target or state != "GitRepo":
+        return target, None
+    main_oid = git_ops.ref_commit(root, f"refs/heads/{target}")
+    if main_oid is not None:
+        try:
+            tree = git_ops.tree_contains_workflow_metadata(
+                root, f"refs/heads/{target}",
+            )
+            history = git_ops.history_contains_workflow_metadata(
+                root, main_oid,
+            )
+        except WorkflowError as error:
+            _fail(
+                f"Cannot converge publish branch to '{target}': {error}"
+            )
+        if tree or history:
+            leaked = ", ".join(sorted(set(tree) | set(history)))
+            _fail(
+                f"Cannot converge publish branch to '{target}': "
+                f"existing '{target}' branch contains workflow metadata "
+                f"({leaked})."
+            )
+        return target, None
+    old_oid = git_ops.ref_commit(root, f"refs/heads/{old_publish}")
+    if old_oid is None:
+        _fail(
+            f"Cannot converge publish branch to '{target}': neither "
+            f"'{target}' nor '{old_publish}' exists locally; create "
+            f"'{target}' first."
+        )
+    try:
+        tree = git_ops.tree_contains_workflow_metadata(root, old_oid)
+        history = git_ops.history_contains_workflow_metadata(
+            root, old_oid,
+        )
+    except WorkflowError as error:
+        _fail(
+            f"Cannot converge publish branch to '{target}': {error}"
+        )
+    if tree or history:
+        leaked = ", ".join(sorted(set(tree) | set(history)))
+        _fail(
+            f"Cannot converge publish branch to '{target}': "
+            f"'{old_publish}' contains workflow metadata ({leaked})."
+        )
+    return target, old_oid
+
+
+def _local_python(root: Path) -> str | None:
+    """Read the recorded rtree.python Git configuration value."""
+    result = git_ops.git_result(
+        root, "config", "--local", "--get", PYTHON_CONFIG_KEY,
+    )
+    if result.returncode:
+        return None
+    text = result.stdout.decode("utf-8", errors="replace").strip()
+    return text or None
+
 
 
 def _inspect(root: Path) -> _Result:
-    facts = detect(root)
-    metadata = local_path(root, ".rtree")
-    if metadata.exists() and not metadata.is_dir():
-        raise WorkflowError(".rtree 路径不是目录。")
-    meta: list[tuple[str, str]] = []
-    if metadata.is_dir():
-        meta = [(file.relative_to(root).as_posix(), sha256(file.read_bytes()))
-                for file in files_under(metadata, skip=(".scratch", ".git"))]
-    manifest, state = _manifest(root)
-    model = _git_model(manifest) if state == "present" else None
-    publish_head: str | None = None
-    private_remotes: list[str] = []
-    inventory: _Result = {"records": [], "errors": [], "warnings": [], "info": []}
-    git: _Result = {
-        "branch": None,
-        "head": None,
-        "workflow_branch_exists": False,
-        "workflow_head": None,
-        "hooks_sha256": {},
-        "ancestor_root": None,
-    }
-    if facts.state == "GitRepo":
-        assert_git_root(root)
-        workflow_head = ref_commit(root, WORKFLOW_REF)
-        publish_head = ref_commit(root, PUBLISH_REF)
-        private_remotes = git_ops.get_private_backup_remotes(root)
-        inventory = _branch_archive_inventory(root)
-        git.update(
-            branch=current_branch(root),
-            head=ref_commit(root, "HEAD"),
-            workflow_branch_exists=workflow_head is not None,
-            workflow_head=workflow_head,
-            publish_branch_exists=publish_head is not None,
-            publish_head=publish_head,
-            hooks_sha256=hook_digests(root),
-            hooks_path=str(hooks_directory(root)),
+    """Collect read-only project, Git, manifest, and hook facts."""
+    state = detect_state(root)
+    status, data, manifest_error = _read_manifest(root)
+    warnings: list[str] = []
+    publish_branch: str | None = None
+    try:
+        publish_branch = _manifest_publish_branch(data, status)
+    except WorkflowError as error:
+        warnings.append(
+            f"Cannot resolve manifest publish_branch: {error}"
         )
-    else:
-        ancestor_root = find_ancestor_git_root(root)
-        if ancestor_root is not None:
-            git["ancestor_root"] = str(ancestor_root)
-    manifest_path = local_path(root, MANIFEST_PATH)
-    metadata_hash = sha256(_json_bytes(meta)) if metadata.is_dir() else None
-    canonical_hooks = {
-        name: sha256(content) for name, content in hook_templates().items()
-    } if facts.state == "GitRepo" else {}
-    expected = {
-        "template_version": TEMPLATE_VERSION,
-        "branch": WORKFLOW_BRANCH,
-        "hooks_sha256": canonical_hooks,
-        "templates_sha256": _template_hashes(),
-        "git_model": model,
-        "publish_branch": PUBLISH_BRANCH if model == GIT_MODEL_V2 else "",
+    git_info: _Result = {
+        "repository": state == "GitRepo",
+        "current_branch": None,
+        "head": None,
+        "workflow_branch": WORKFLOW_BRANCH,
+        "workflow_branch_exists": False,
+        "workflow_oid": None,
+        "publish_branch": publish_branch,
+        "publish_branch_exists": False,
+        "publish_oid": None,
+        "branches": [],
+        "dirty_count": 0,
+        "dirty_files": [],
+        "ancestor_root": None,
+        "hooks_dir": None,
+        "hooks_sha256": {},
+        "private_backup_remotes": [],
     }
-    current = (
-        state == "present"
-        and git["hooks_sha256"] == canonical_hooks
-        and all(manifest.get(key) == value for key, value in expected.items())
-    )
+    git_repo = state == "GitRepo"
+    archives: _Result = {
+        "count": 0,
+        "records": [],
+        "errors": [],
+        "warnings": [],
+        "info": [],
+    }
+    if git_repo:
+        try:
+            git_ops.assert_git_root(root)
+            branch = git_ops.current_branch(root)
+            head = git_ops.ref_commit(root, "HEAD")
+            workflow_oid = git_ops.ref_commit(root, WORKFLOW_REF)
+            publish_oid = (
+                git_ops.ref_commit(
+                    root, f"refs/heads/{publish_branch}"
+                )
+                if publish_branch
+                else None
+            )
+            changes = git_ops.worktree_changes(root)
+            dirty_files = sorted(
+                {str(change["path"]) for change in changes}
+            )
+            refs = git_ops.git(
+                root,
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads",
+            ).decode("utf-8", errors="replace")
+            branches = sorted(
+                name for name in refs.splitlines() if name
+            )
+            git_info.update(
+                current_branch=branch,
+                head=head,
+                workflow_branch_exists=workflow_oid is not None,
+                workflow_oid=workflow_oid,
+                publish_branch_exists=publish_oid is not None,
+                publish_oid=publish_oid,
+                branches=branches,
+                dirty_files=dirty_files,
+                dirty_count=len(dirty_files),
+                private_backup_remotes=(
+                    git_ops.get_private_backup_remotes(root)
+                ),
+            )
+            try:
+                git_info["hooks_dir"] = str(
+                    git_ops.hooks_directory(root)
+                )
+                git_info["hooks_sha256"] = git_ops.hook_digests(root)
+            except WorkflowError as error:
+                warnings.append(
+                    f"Cannot inspect Git hooks: {error}"
+                )
+            inventory = branch_archive.inspect_abandoned_archives(root)
+            records = cast(
+                list[object], inventory.get("records", [])
+            )
+            archives = {
+                "count": len(records),
+                "records": records,
+                "errors": list(
+                    cast(list[str], inventory.get("errors", []))
+                ),
+                "warnings": list(
+                    cast(list[str], inventory.get("warnings", []))
+                ),
+                "info": list(
+                    cast(list[str], inventory.get("info", []))
+                ),
+            }
+        except WorkflowError as error:
+            warnings.append(str(error))
+    else:
+        try:
+            ancestor = git_ops.find_ancestor_git_root(root)
+        except WorkflowError as error:
+            ancestor = None
+            warnings.append(
+                f"Cannot discover enclosing Git repository: {error}"
+            )
+        if ancestor is not None:
+            git_info["ancestor_root"] = str(ancestor)
+    hooks_enabled = True
+    if status in ("v3", "v2_legacy") and isinstance(data, dict):
+        hooks_enabled = bool(data.get("hooks_enabled", True))
+    try:
+        hooks = _hook_report(
+            root, git_repo=git_repo, enabled=hooks_enabled,
+        )
+    except WorkflowError as error:
+        warnings.append(f"Cannot inspect hooks: {error}")
+        hooks = {
+            "enabled": hooks_enabled,
+            "status": "drifted",
+            "installed": [],
+            "drifted": list(HOOK_NAMES),
+            "missing": [],
+            "not_executable": [],
+            "directory": git_info.get("hooks_dir"),
+            "digests": git_info.get("hooks_sha256", {}),
+            "error": str(error),
+        }
+    exemptions = _exempt_root_entries(data, status)
+    exempt_keys = {name.casefold() for name in exemptions}
+    try:
+        conflicts = [
+            name
+            for name in detect_confusing_root_entries(root)
+            if name.casefold() not in exempt_keys
+        ]
+    except WorkflowError as error:
+        warnings.append(
+            f"Cannot scan root entries: {error}"
+        )
+        conflicts = []
+    root_conflicts = [
+        {"name": name, "resolutions": list(_ROOT_ACTIONS)}
+        for name in conflicts
+    ]
+    manifest_report: _Result = {
+        "status": status,
+        "path": MANIFEST_PATH,
+        "abs_path": str(local_path(root, MANIFEST_PATH)),
+        "data": deepcopy(data) if isinstance(data, dict) else None,
+        "error": manifest_error,
+        "legacy": status == "v2_legacy",
+        "lang": (
+            data.get("lang")
+            if status == "v3" and isinstance(data, dict)
+            else None
+        ),
+    }
     return {
         "ok": True,
         "path": str(root),
-        "state": facts.state,
-        "project_name": facts.project_name,
-        "commands": facts.commands,
-        "rules": facts.rules,
-        "is_spec_repository": _is_spec_repository(root),
-        "git": git,
-        "git_model": model,
-        "publish_branch": {
-            "name": PUBLISH_BRANCH,
-            "exists": publish_head is not None,
-            "oid": publish_head,
-        },
-        "private_backup_remotes": private_remotes,
-        "branch_archives": inventory["records"],
-        "branch_archive_diagnostics": {
-            key: inventory[key] for key in ("errors", "warnings", "info")
-        },
-        "rtree": {
-            "exists": metadata.is_dir(),
-            "files": len(meta),
-            "sha256": metadata_hash,
-        },
-        "manifest": {
-            "status": state,
-            "current": current,
-            "sha256": _digest_optional(manifest_path),
-            "data": manifest,
-        },
+        "project_name": root.name,
+        "state": state,
+        "git": git_info,
+        "manifest": manifest_report,
+        "hooks": hooks,
+        "root_conflicts": root_conflicts,
+        "exempt_root_entries": exemptions,
+        "branch_archives": archives,
+        "warnings": warnings,
     }
-
-
-def _failure(exc: Exception) -> _Result:
-    return {"ok": False, "error": str(exc)}
 
 
 def rtree_inspect(path: str | Path) -> _Result:
-    """Read project, Git, rule, and fingerprint state without changing it."""
+    """Inspect project state, Git topology, manifest, and hooks."""
     try:
-        return _inspect(project_root(path))
+        root = project_root(path)
+        return _inspect(root)
     except _ERRORS as exc:
-        return _failure(exc)
+        return {"ok": False, "error": str(exc)}
 
 
-def _proposal(root: Path, mode: Mode) -> _Result:
-    if mode not in ("takeover", "non_invasive"):
-        raise WorkflowError(f"未知模式：{mode}")
-    status = _inspect(root)
-    previous = status["manifest"]["data"]
-    records = _migration_history(previous.get("migrated_rules"))
-    create: list[str] = []
-    retain: list[str] = []
-    replace: list[str] = []
-    migrations: list[Migration] = []
-    conflicts: list[str] = []
-    warnings: list[str] = []
-    unmanaged = []
-    history = {(item["source"], item["sha256"]) for item in records}
-    for rule in status["rules"]:
-        name = rule["path"]
-        if name == "AGENTS.md" and previous.get("managed_agents") is True:
-            continue
-        if (name, rule["sha256"]) in history and name != "AGENTS.md":
-            continue
-        unmanaged.append(rule)
-        if mode == "non_invasive":
-            retain.append(name)
-            continue
-        target = f"{SKILL_DIR}/{name}"
-        archive = local_path(root, target)
-        if archive.exists() and (
-            not archive.is_file() or _digest_optional(
-                archive) != rule["sha256"]
-        ):
-            conflicts.append(f"迁移归档已存在且内容不同：{target}")
-        migrations.append({"source": name, "destination": target,
-                           "tracked": rule["tracked"],
-                           "sha256": rule["sha256"]})
-        (replace if name == "AGENTS.md" else retain).append(name)
-
-    for name in _managed_documents():
-        target_path = local_path(root, name)
-        if target_path.exists():
-            if not target_path.is_file():
-                conflicts.append(f"模板目标不是普通文件：{name}")
-            elif name not in replace and name not in retain:
-                retain.append(name)
-        else:
-            create.append(name)
-    sections = None
-    try:
-        sections = _policy_sections(previous, status["manifest"]["status"])
-    except WorkflowError as exc:
-        conflicts.append(str(exc))
-    if status["manifest"]["status"] == "missing":
-        create.append(MANIFEST_PATH)
-    elif status["manifest"]["status"] == "present":
-        retain.append(MANIFEST_PATH)
-    for folder in (".rtree/.scratch", ".rtree/.state-files",
-                   ".rtree/.decisions-files"):
-        place = local_path(root, folder)
-        if place.exists() and not place.is_dir():
-            conflicts.append(f"模板目录被非目录占用：{folder}")
-        elif not place.exists():
-            create.append(f"{folder}/")
-    hooks: list[str] = []
-    git_init = "reuse"
-    ancestor_root = status["git"]["ancestor_root"]
-    if status["state"] == "GitRepo":
-        try:
-            _, hook_changes = plan_hooks(root, {})
-            hooks = list(hook_changes)
-        except WorkflowError as exc:
-            conflicts.append(str(exc))
-        if status["git_model"] == GIT_MODEL_V1:
-            conflicts.append("已初始化为 v1；请显式升级至 v2 后再初始化。")
-        if status["git"]["head"] is None:
-            warnings.append("已有仓库没有首提交；初始化将创建共享空根提交。")
-    elif ancestor_root is not None:
-        git_init = "blocked_nested_git"
-        warnings.append(
-            f"目标位于已有 Git 仓库（{ancestor_root}）内部，禁止嵌套建仓"
-            "（init_git=true 将被拒绝）；请更换到仓库外目录，"
-            "或使用 init_git=false 跳过建仓。"
+def _normalize_resolutions(
+    root_resolutions: object,
+) -> dict[str, Literal["migrate", "exempt"]]:
+    """Validate root resolution choices keyed by casefolded name."""
+    if root_resolutions is None:
+        return {}
+    if not isinstance(root_resolutions, dict):
+        _fail(
+            "root_resolutions must be a mapping of root entry names to "
+            "'migrate' or 'exempt'."
         )
-    else:
-        git_init = (
-            "empty_v2" if status["state"] == "Empty"
-            else "empty_v2_after_confirmation"
-        )
-        hooks = list(HOOK_NAMES)
-        if status["state"] == "LocalCodeNoGit":
-            warnings.append("新建 Git 仓库需明确确认，不会暂存现有业务文件。")
-    if status["is_spec_repository"]:
-        conflicts.append("目标是规范母库；不执行客户项目初始化或接管。")
-    if any(rule["tracked"] for rule in status["rules"]):
-        warnings.append("检测到已追踪规则；不会移出索引或重写客户分支历史。")
-    if mode == "non_invasive" and unmanaged:
-        warnings.append("非侵入模式保留原有规则，不迁移或改写它们。")
-    return {"ok": not conflicts, "path": str(root), "mode": mode,
-            "state": status["state"], "project_name": status["project_name"],
-            "branch": WORKFLOW_BRANCH, "create": create, "retain": retain,
-            "replace": replace, "migrations": migrations,
-            "install_hooks": hooks,
-            "git_init": git_init,
-            "needs_confirmation": bool(unmanaged), "warnings": warnings,
-            "conflicts": conflicts,
-            "template_version": TEMPLATE_VERSION,
-            **(sections or {}),
-            "fingerprint": sha256(_json_bytes([mode, status, sections]))}
-
-
-def rtree_plan(path: str | Path, mode: Mode = "takeover") -> _Result:
-    """Describe initialization and takeover writes without making them."""
-    try:
-        return _proposal(project_root(path), mode)
-    except _ERRORS as exc:
-        return _failure(exc)
-
-
-def _git_project_root(path: Path | str) -> Path:
-    root = project_root(path)
-    if not local_path(root, ".git").exists():
-        raise WorkflowError(f"目标不是 Git 工作区根目录：{root}")
-    assert_git_root(root)
-    return root
-
-
-def publish(
-    root: Path | str,
-    *,
-    source: str | None = None,
-    version: str | None = None,
-    upstream_commit: str | None = None,
-    strategy: str = "ff_only",
-    dry_run: bool = False,
-    message: str | None = None,
-) -> dict[str, Any]:
-    """Publish the product tree and optional version tags on the clean line."""
-    try:
-        path = _git_project_root(root)
-        if ref_commit(path, PUBLISH_REF) is None:
-            raise WorkflowError(f"请先升级至 v2 并建立 {PUBLISH_BRANCH} 分支。")
-        workflow = ref_commit(path, WORKFLOW_REF)
-        if workflow is None:
-            raise WorkflowError(f"缺少可信策略来源：{WORKFLOW_BRANCH}")
-        git_ops.publish_manifest(path, workflow)
-        return git_ops.publish_clean_tree(
-            path,
-            source=source,
-            version=version,
-            upstream_commit=upstream_commit,
-            strategy=strategy,
-            dry_run=dry_run,
-            message=message,
-        )
-    except _ERRORS as exc:
-        return {
-            **_failure(exc),
-            "dry_run": dry_run,
-            "audit": {"violations": []},
-            "message": None,
-            "message_warnings": [],
-            "pending_commits": [],
-        }
-
-
-def archive_branch(
-    root: Path | str,
-    *,
-    branch: str,
-    merge_commit: str,
-    confirmed: bool = False,
-) -> dict[str, Any]:
-    """Archive and delete an integrated branch after explicit confirmation."""
-    try:
-        return git_ops.archive_branch(
-            _git_project_root(root),
-            branch=branch,
-            merge_commit=merge_commit,
-            confirmed=confirmed,
-        )
-    except _ERRORS as exc:
-        return _failure(exc)
-
-
-def abandon_branch(
-    root: Path | str,
-    *,
-    branch: str,
-    reason: str,
-    confirmed: bool = False,
-    superseded_by: str | None = None,
-    confirm_token: str | None = None,
-) -> dict[str, Any]:
-    """Preview or confirm archival of a branch with unmerged development."""
-    try:
-        path = _git_project_root(root)
-        from .branch_archive import abandon_branch as abandon
-
-        return abandon(
-            path,
-            branch=branch,
-            reason=reason,
-            confirmed=confirmed,
-            superseded_by=superseded_by,
-            confirm_token=confirm_token,
-        )
-    except _ERRORS as exc:
-        return _failure(exc)
-
-
-def _semantic_todos(root: Path, facts: ProjectFacts) -> list[dict[str, str]]:
-    topics = {
-        "README.md": "产品定位、安装与首个使用示例",
-        ".rtree/OVERVIEW.md": "架构、目标、依赖与业务主链路",
-        ".rtree/CONTEXT.md": "领域术语、实体与边界",
-        ".rtree/STATE.md": "实际研发阶段、任务节点及验收标准",
-        ".rtree/DECISION.md": "已确认方向及对应可核实的决策记录",
-    }
-    templates = documents()
-    result: list[dict[str, str]] = []
-    for name, topic in topics.items():
-        file = local_path(root, name)
-        initial = render(templates[name], facts.project_name, facts.commands)
-        if file.is_file() and file.read_bytes() == initial:
-            result.append({"path": name, "todo": topic})
-    entry = local_path(root, "AGENTS.md").read_bytes()
-    if "TBD（待项目确认）".encode("utf-8") in entry:
-        result.extend(
-            {"path": "AGENTS.md", "todo": f"确认 {name} 工程命令"}
-            for name, value in facts.commands.items()
-            if value is None
+    result: dict[str, Literal["migrate", "exempt"]] = {}
+    for raw_name, raw_action in root_resolutions.items():
+        if not isinstance(raw_name, str) or not raw_name:
+            _fail(
+                "root_resolutions keys must be non-empty root entry names."
+            )
+        if raw_action not in _ROOT_ACTIONS:
+            _fail(
+                f"Invalid resolution for {raw_name!r}: "
+                f"{raw_action!r}; expected 'migrate' or 'exempt'."
+            )
+        result[raw_name.casefold()] = cast(
+            Literal["migrate", "exempt"], raw_action
         )
     return result
 
 
-def rtree_apply(
-    path: str | Path,
-    mode: Mode = "takeover",
-    init_git: bool = True,
-    confirmed: bool = False,
-    *,
-    expected_fingerprint: str | None = None,
+def _dir_has_entries(path: Path, *, suffix: str | None = None) -> bool:
+    """Return True when directory already contains project entries."""
+    if not path.is_dir():
+        return False
+    for child in path.iterdir():
+        if suffix is None:
+            return True
+        if child.is_file() and child.name.casefold().endswith(suffix):
+            return True
+    return False
+
+
+def _plan_documents(
+    root: Path, lang: str, state: ProjectState,
 ) -> _Result:
-    """Apply a preflighted proposal; archive original rules before writing."""
-    changed: list[str] = []
-    plan: _Result = {}
-    local_exclude = None
+    """Compute non-destructive document writes without touching files."""
+    writes: list[tuple[str, bytes]] = []
+    create: list[str] = []
+    update: list[str] = []
+    preserve: list[str] = []
+    project_name = root.name
+    has_existing_stages = _dir_has_entries(root / ".rtree/.state-files")
+    has_existing_adrs = _dir_has_entries(
+        root / ".rtree/.decisions-files", suffix=".md"
+    )
+    for relative, template in documents(lang).items():
+        destination = local_path(root, relative)
+        if relative == "AGENTS.md":
+            rendered = render(template, project_name).decode("utf-8")
+            if destination.exists():
+                if not destination.is_file():
+                    _fail(
+                        "Cannot update AGENTS.md: path is not a file."
+                    )
+                existing_bytes = destination.read_bytes()
+                try:
+                    existing = existing_bytes.decode("utf-8-sig")
+                except UnicodeError as error:
+                    _fail(
+                        f"Existing AGENTS.md is not valid UTF-8: {error}"
+                    )
+                merged = _markdown.inject_rtree_block(
+                    existing, rendered
+                )
+                data = merged.encode("utf-8")
+                if data == existing_bytes:
+                    preserve.append(relative)
+                else:
+                    writes.append((relative, data))
+                    update.append(relative)
+            else:
+                data = rendered.encode("utf-8")
+                writes.append((relative, data))
+                create.append(relative)
+            continue
+        if relative == "README.md":
+            if state != "Empty":
+                continue
+            if destination.exists():
+                preserve.append(relative)
+                continue
+            data = render(template, project_name)
+            writes.append((relative, data))
+            create.append(relative)
+            continue
+        if destination.exists():
+            if not destination.is_file():
+                _fail(
+                    f"Cannot write {relative}: path is not a file."
+                )
+            preserve.append(relative)
+            continue
+        if (
+            has_existing_stages
+            and relative.startswith(".rtree/.state-files/M01-foundation/")
+        ):
+            continue
+        if (
+            has_existing_adrs
+            and relative == ".rtree/.decisions-files/0000-adr-template.md"
+        ):
+            continue
+        data = render(template, project_name)
+        writes.append((relative, data))
+        create.append(relative)
+    return {
+        "writes": writes,
+        "create": create,
+        "update": update,
+        "preserve": preserve,
+    }
+
+
+def _migrate_publish_policy(
+    old_data: dict[str, Any] | None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Convert a legacy v2 publish policy to v3 defaults."""
+    tips: list[str] = []
+    if not isinstance(old_data, dict):
+        return {"deny_paths": []}, tips
+    old_policy = old_data.get("publish_policy")
+    if not isinstance(old_policy, dict):
+        return {"deny_paths": []}, tips
+    if "deny_paths" in old_policy:
+        raw_deny = old_policy.get("deny_paths")
+        if not isinstance(raw_deny, list):
+            _fail(
+                "Legacy publish_policy.deny_paths must be a list of strings."
+            )
+        deny_paths = deepcopy(raw_deny)
+    else:
+        deny_paths = []
+    if deny_paths == _LEGACY_DEFAULT_DENY_PATHS:
+        deny_paths = []
+        tips.append(
+            "publish_policy.deny_paths was reset from the legacy default "
+            "['docs/zh/**', '.codegraph/**'] to []; configure it in "
+            f"{MANIFEST_PATH} if you want to exclude internal paths "
+            "from public releases."
+        )
+    policy: dict[str, Any] = {"deny_paths": deny_paths}
+    for key in ("allow_paths", "history_baseline"):
+        if key in old_policy and old_policy[key] is not None:
+            policy[key] = deepcopy(old_policy[key])
+    return policy, tips
+
+
+def _build_manifest(
+    *,
+    lang: Literal["en", "zh"],
+    publish_branch: str,
+    hooks_enabled: bool,
+    hooks_sha256: dict[str, str],
+    old_status: str,
+    old_data: dict[str, Any] | None,
+    exempt_root_entries: list[str],
+) -> tuple[Manifest, list[str]]:
+    """Build and validate the next v3 manifest without writing it."""
+    tips: list[str] = []
+    policy: dict[str, Any]
+    forbidden = list(_CORE_FORBIDDEN_ROOT_ENTRIES)
+    if old_status == "v3" and isinstance(old_data, dict):
+        old_manifest = Manifest.from_dict(cast(ManifestData, old_data))
+        policy = deepcopy(dict(old_manifest.publish_policy))
+        if not isinstance(policy.get("deny_paths"), list):
+            policy["deny_paths"] = []
+        existing_forbidden = _root_entry_names(
+            old_manifest.workspace_hygiene.get("forbidden_root_entries")
+        )
+        known = {name.casefold() for name in forbidden}
+        for name in existing_forbidden:
+            key = name.casefold()
+            if key not in known:
+                known.add(key)
+                forbidden.append(name)
+    elif old_status == "v2_legacy":
+        policy, policy_tips = _migrate_publish_policy(old_data)
+        tips.extend(policy_tips)
+    else:
+        policy = {"deny_paths": []}
+    hygiene: dict[str, Any] = {
+        "forbidden_root_entries": forbidden,
+        "exempt_root_entries": list(exempt_root_entries),
+    }
+    manifest = Manifest(
+        template_version=TEMPLATE_VERSION,
+        git_model=GIT_MODEL_V3,
+        branch=WORKFLOW_BRANCH,
+        publish_branch=publish_branch,
+        lang=lang,
+        hooks_enabled=hooks_enabled,
+        hooks_sha256=dict(hooks_sha256),
+        publish_policy=cast(PublishPolicyData, policy),
+        workspace_hygiene=cast(WorkspaceHygieneData, hygiene),
+    )
+    validate_manifest(manifest.to_dict())
+    deny_paths = manifest.publish_policy.get("deny_paths")
+    if isinstance(deny_paths, list) and not deny_paths:
+        if not any("deny_paths" in tip for tip in tips):
+            tips.append(
+                "publish_policy.deny_paths is empty; configure it in "
+                f"{MANIFEST_PATH} if you want to exclude internal "
+                "paths from public releases."
+            )
+    return manifest, tips
+
+
+def _setup_failure(
+    root: Path,
+    message: str,
+    *,
+    dry_run: bool,
+    git_result: _Result | None = None,
+) -> _Result:
+    """Format a setup failure result."""
+    result: _Result = {
+        "ok": False,
+        "needs_decision": False,
+        "path": str(root),
+        "dry_run": dry_run,
+        "error": message,
+    }
+    if git_result is not None:
+        result["git"] = git_result
+    return result
+
+
+def _setup(
+    root: Path,
+    *,
+    lang: Literal["en", "zh"],
+    dry_run: bool,
+    init_git: bool,
+    no_hooks: bool,
+    publish_branch: str | None,
+    root_resolutions: dict[str, _RootAction] | None,
+    converge_publish_branch: bool,
+) -> _Result:
+    """Execute setup planning, conflict negotiation, and application."""
+    state = detect_state(root)
+    status, old_data, manifest_error = _read_manifest(root)
+    if status == "invalid":
+        _fail(
+            f"Invalid manifest {MANIFEST_PATH}: {manifest_error}; "
+            "fix or remove it before running setup."
+        )
+    metadata_path = local_path(root, ".rtree")
+    if metadata_path.exists() and not metadata_path.is_dir():
+        _fail(
+            ".rtree exists but is not a directory; move or remove it "
+            "before running setup."
+        )
+    exemptions = _exempt_root_entries(old_data, status)
+    exemption_keys = {name.casefold() for name in exemptions}
+    detected = [
+        name
+        for name in detect_confusing_root_entries(root)
+        if name.casefold() not in exemption_keys
+    ]
+    resolutions = _normalize_resolutions(root_resolutions)
+    unresolved = [
+        name for name in detected if name.casefold() not in resolutions
+    ]
+    if unresolved:
+        return {
+            "ok": False,
+            "needs_decision": True,
+            "path": str(root),
+            "state": state,
+            "root_conflicts": [
+                {"name": name, "resolutions": list(_ROOT_ACTIONS)}
+                for name in detected
+            ],
+            "required_resolutions": unresolved,
+            "message": (
+                "Root entries conflict with the workspace hygiene rules. "
+                "Choose 'migrate' (move into .rtree/<name>) or "
+                "'exempt' (keep in place and register) for each entry "
+                "via root_resolutions, then run setup again."
+            ),
+        }
+    root_actions: list[dict[str, Any]] = []
+    for name in detected:
+        action = resolutions[name.casefold()]
+        target = f".rtree/{name}" if action == "migrate" else None
+        root_actions.append(
+            {"name": name, "action": action, "target": target}
+        )
+    for action in root_actions:
+        if action["action"] != "migrate":
+            continue
+        name = str(action["name"])
+        source = root / name
+        target = metadata_path / name
+        if is_redirect(source):
+            _fail(f"Refusing to migrate a symlink or junction: {name}.")
+        if not source.exists():
+            _fail(f"Root entry disappeared during setup: {name}.")
+        if target.exists():
+            _fail(
+                f"Cannot migrate {name}: .rtree/{name} already exists; "
+                "resolve the conflict manually."
+            )
+    old_publish: str | None = None
+    if status in ("v3", "v2_legacy"):
+        old_publish = _manifest_publish_branch(old_data, status)
+    converge_base: str | None = None
+    if publish_branch is not None:
+        desired = git_ops.publish_branch_name(
+            {"publish_branch": publish_branch}
+        )
+    elif old_publish is not None:
+        if (
+            converge_publish_branch
+            and old_publish != DEFAULT_PUBLISH_BRANCH
+        ):
+            desired, converge_base = _converged_publish_branch(
+                root, state, old_publish,
+            )
+        else:
+            desired = old_publish
+    else:
+        desired = None
+    git_repo = state == "GitRepo"
+    git_available = git_repo or init_git
+    if desired is not None:
+        resolved_publish = desired
+    elif git_repo:
+        resolved_publish = _detect_publish_branch(root)
+    else:
+        resolved_publish = DEFAULT_PUBLISH_BRANCH
+    hooks_enabled = (not no_hooks) and git_available
+    previous_hooks: dict[str, str | tuple[str, ...]] = {}
+    if status in ("v3", "v2_legacy") and isinstance(old_data, dict):
+        raw_hashes = old_data.get("hooks_sha256")
+        if isinstance(raw_hashes, dict):
+            for key, value in raw_hashes.items():
+                if isinstance(key, str) and isinstance(value, str):
+                    previous_hooks[key] = value
+    planned_hook_changes: dict[str, bytes] = {}
+    if hooks_enabled:
+        if git_repo:
+            _, planned_hook_changes = git_ops.plan_hooks(
+                root, previous_hooks, upgrade=True,
+            )
+        elif init_git:
+            planned_hook_changes = hook_templates()
+    if hooks_enabled:
+        hooks_sha256 = _canonical_hook_digests()
+    elif git_repo:
+        try:
+            hooks_sha256 = git_ops.hook_digests(root)
+        except WorkflowError:
+            hooks_sha256 = {}
+    else:
+        hooks_sha256 = {}
+    plan = _plan_documents(root, lang, state)
+    exempt_names = _merge_names(
+        exemptions
+        + [
+            str(action["name"])
+            for action in root_actions
+            if action["action"] == "exempt"
+        ]
+    )
+    manifest, tips = _build_manifest(
+        lang=lang,
+        publish_branch=resolved_publish,
+        hooks_enabled=hooks_enabled,
+        hooks_sha256=hooks_sha256,
+        old_status=status,
+        old_data=old_data,
+        exempt_root_entries=exempt_names,
+    )
+    manifest_path = local_path(root, MANIFEST_PATH)
+    manifest_changed = (
+        not manifest_path.is_file()
+        or manifest_path.read_bytes() != _manifest_bytes(manifest)
+    )
+    had_workflow = False
+    had_publish = False
+    current_before: str | None = None
+    if git_repo:
+        had_workflow = git_ops.ref_commit(root, WORKFLOW_REF) is not None
+        had_publish = (
+            git_ops.ref_commit(
+                root, f"refs/heads/{resolved_publish}"
+            )
+            is not None
+        )
+        current_before = git_ops.current_branch(root)
+    warnings: list[str] = []
+    if dry_run:
+        changes: list[str] = []
+        for action in root_actions:
+            if action["action"] == "migrate":
+                changes.append(
+                    f"migrate {action['name']} -> {action['target']}"
+                )
+            else:
+                changes.append(f"exempt {action['name']}")
+        changes.extend(f"create {name}" for name in plan["create"])
+        changes.extend(f"update {name}" for name in plan["update"])
+        for name in sorted(planned_hook_changes):
+            changes.append(f"install hook {name}")
+        if manifest_changed:
+            changes.append(f"write {MANIFEST_PATH}")
+        git_plan: _Result = {
+            "dry_run": True,
+            "init_git": init_git,
+            "state": state,
+            "publish_branch": resolved_publish,
+            "current_branch": current_before,
+            "would_initialize": bool(init_git and not git_repo),
+            "would_create_branches": [],
+            "would_switch_to_workflow": False,
+        }
+        if init_git:
+            if git_repo:
+                missing_branches: list[str] = []
+                if not had_workflow:
+                    missing_branches.append(WORKFLOW_BRANCH)
+                if not had_publish:
+                    missing_branches.append(resolved_publish)
+                git_plan["would_create_branches"] = missing_branches
+                clean = not git_ops.worktree_changes(root)
+                switch = bool(
+                    clean and current_before != WORKFLOW_BRANCH
+                )
+                git_plan["would_switch_to_workflow"] = switch
+                for name in missing_branches:
+                    changes.append(f"create branch {name}")
+                if switch:
+                    changes.append(
+                        f"switch HEAD to {WORKFLOW_BRANCH}"
+                    )
+                if not clean and current_before != WORKFLOW_BRANCH:
+                    warnings.append(
+                        "Working tree has uncommitted changes; setup "
+                        "would keep the current branch "
+                        f"'{current_before}' until the tree is clean, "
+                        "then switch with: git checkout "
+                        f"{WORKFLOW_BRANCH}"
+                    )
+            else:
+                git_plan["would_create_branches"] = [
+                    WORKFLOW_BRANCH,
+                    resolved_publish,
+                ]
+                changes.append(
+                    "initialize Git repository with branches "
+                    f"'{WORKFLOW_BRANCH}' and '{resolved_publish}'"
+                )
+        try:
+            hooks_now = _hook_report(
+                root, git_repo=git_repo, enabled=hooks_enabled,
+            )
+        except WorkflowError as error:
+            hooks_now = {
+                "enabled": hooks_enabled,
+                "status": "drifted",
+                "installed": [],
+                "drifted": [],
+                "missing": [],
+                "not_executable": [],
+                "directory": None,
+                "digests": {}
+            }
+            warnings.append(f"Cannot inspect hooks: {error}")
+        return {
+            "ok": True,
+            "needs_decision": False,
+            "path": str(root),
+            "state": state,
+            "lang": lang,
+            "dry_run": True,
+            "changed": False,
+            "changes": changes,
+            "files": {
+                "create": list(plan["create"]),
+                "update": list(plan["update"]),
+                "preserve": list(plan["preserve"]),
+            },
+            "root_actions": root_actions,
+            "exempt_root_entries": exempt_names,
+            "publish_branch": resolved_publish,
+            "git": git_plan,
+            "hooks": {
+                "enabled": hooks_enabled,
+                "installed": [],
+                "planned": sorted(planned_hook_changes),
+                "status": hooks_now.get("status", "disabled"),
+                "python": None,
+                "directory": hooks_now.get("directory"),
+            },
+            "manifest": {
+                "status": status,
+                "migrated_from_v2": status == "v2_legacy",
+                "path": MANIFEST_PATH,
+                "changed": manifest_changed,
+                "data": manifest.to_dict(),
+            },
+            "warnings": warnings,
+            "tips": tips,
+        }
+    changes = []
+    applied = False
+    git_result: _Result
+    if init_git:
+        try:
+            raw_result = git_ops.init_v3_repo(
+                root,
+                publish_branch=desired,
+                base_commit=converge_base,
+            )
+        except WorkflowError as error:
+            return _setup_failure(root, str(error), dry_run=False)
+        if not raw_result.get("ok"):
+            message = str(
+                raw_result.get("error")
+                or "Git repository initialization failed."
+            )
+            return _setup_failure(
+                root,
+                message,
+                dry_run=False,
+                git_result=cast(_Result, raw_result),
+            )
+        git_result = cast(_Result, raw_result)
+        actual_publish = git_result.get("publish_branch")
+        if isinstance(actual_publish, str) and actual_publish:
+            resolved_publish = actual_publish
+        git_repo = True
+        if not had_workflow and (
+            state != "GitRepo"
+            or git_ops.ref_commit(root, WORKFLOW_REF) is not None
+        ):
+            changes.append(f"create branch {WORKFLOW_BRANCH}")
+        if not had_publish and git_ops.ref_commit(
+            root, f"refs/heads/{resolved_publish}"
+        ) is not None:
+            changes.append(f"create branch {resolved_publish}")
+        if git_result.get("switched") and (
+            state != "GitRepo" or current_before != WORKFLOW_BRANCH
+        ):
+            changes.append(f"switch HEAD to {WORKFLOW_BRANCH}")
+        if git_result.get("changed"):
+            applied = True
+        if git_result.get("warning"):
+            warnings.append(str(git_result["warning"]))
+    else:
+        git_result = {
+            "ok": True,
+            "init_git": False,
+            "base_commit": None,
+            "workflow_commit": (
+                git_ops.ref_commit(root, WORKFLOW_REF)
+                if git_repo
+                else None
+            ),
+            "publish_commit": (
+                git_ops.ref_commit(
+                    root, f"refs/heads/{resolved_publish}"
+                )
+                if git_repo
+                else None
+            ),
+            "publish_branch": resolved_publish,
+            "changed": False,
+            "switched": False,
+            "current_branch": current_before,
+            "warning": None,
+        }
+    for action in root_actions:
+        name = str(action["name"])
+        if action["action"] == "migrate":
+            source = root / name
+            target = metadata_path / name
+            if source.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(source), str(target))
+                applied = True
+                changes.append(
+                    f"migrate {name} -> {action['target']}"
+                )
+        else:
+            changes.append(f"exempt {name}")
+    installed_hooks: list[str] = []
+    python_value: str | None = None
+    if hooks_enabled:
+        directory, hook_changes = git_ops.plan_hooks(
+            root, previous_hooks, upgrade=True,
+        )
+        installed_hooks = git_ops.install_hooks(directory, hook_changes)
+        for name in sorted(installed_hooks):
+            changes.append(f"install hook {name}")
+        if installed_hooks:
+            applied = True
+        previous_python = _local_python(root)
+        python_value = git_ops.record_local_python(root)
+        if previous_python != python_value:
+            changes.append(
+                f"set {PYTHON_CONFIG_KEY} = {python_value}"
+            )
+            applied = True
+    written_files: list[str] = []
+    update_set = set(plan["update"])
+    for relative, data in plan["writes"]:
+        path = local_path(root, relative)
+        if write_bytes(path, data):
+            written_files.append(relative)
+            applied = True
+            label = "update" if relative in update_set else "create"
+            changes.append(f"{label} {relative}")
+    manifest, tips = _build_manifest(
+        lang=lang,
+        publish_branch=resolved_publish,
+        hooks_enabled=hooks_enabled,
+        hooks_sha256=hooks_sha256,
+        old_status=status,
+        old_data=old_data,
+        exempt_root_entries=exempt_names,
+    )
+    manifest_written = write_bytes(
+        local_path(root, MANIFEST_PATH), _manifest_bytes(manifest),
+    )
+    if manifest_written:
+        applied = True
+        changes.append(f"write {MANIFEST_PATH}")
+    try:
+        final_hooks = _hook_report(
+            root, git_repo=git_repo, enabled=hooks_enabled,
+        )
+    except WorkflowError as error:
+        final_hooks = {
+            "enabled": hooks_enabled,
+            "status": "drifted",
+            "directory": None,
+        }
+        warnings.append(f"Cannot verify hooks after setup: {error}")
+    return {
+        "ok": True,
+        "needs_decision": False,
+        "path": str(root),
+        "state": state,
+        "lang": lang,
+        "dry_run": False,
+        "changed": applied,
+        "changes": changes,
+        "files": {
+            "create": [
+                rel for rel in plan["create"] if rel in written_files
+            ],
+            "update": [
+                rel for rel in plan["update"] if rel in written_files
+            ],
+            "preserve": list(plan["preserve"]),
+        },
+        "root_actions": root_actions,
+        "exempt_root_entries": exempt_names,
+        "publish_branch": resolved_publish,
+        "git": git_result,
+        "hooks": {
+            "enabled": hooks_enabled,
+            "installed": installed_hooks,
+            "status": final_hooks.get("status", "disabled"),
+            "python": python_value,
+            "directory": final_hooks.get("directory"),
+        },
+        "manifest": {
+            "status": status,
+            "migrated_from_v2": status == "v2_legacy",
+            "path": MANIFEST_PATH,
+            "changed": manifest_written,
+            "data": manifest.to_dict(),
+        },
+        "warnings": warnings,
+        "tips": tips,
+    }
+
+
+def rtree_setup(
+    path: str | Path,
+    *,
+    lang: Literal["en", "zh"] = "en",
+    dry_run: bool = False,
+    init_git: bool = True,
+    no_hooks: bool = False,
+    publish_branch: str | None = None,
+    root_resolutions: dict[str, _RootAction] | None = None,
+    converge_publish_branch: bool = False,
+) -> _Result:
+    """Initialize, adopt, refresh, or migrate a v3 rtree project."""
     try:
         root = project_root(path)
-        plan = _proposal(root, mode)
-        if (expected_fingerprint is not None
-                and expected_fingerprint != plan["fingerprint"]):
-            return {"ok": False, "needs_confirmation": True, "plan": plan,
-                    "error": "已确认提案已过期，请复核并重新确认。",
-                    "changed": changed}
-        if plan["needs_confirmation"] and not confirmed:
-            return {"ok": False, "needs_confirmation": True, "plan": plan,
-                    "changed": changed}
-        if not plan["ok"]:
-            raise WorkflowError("存在初始化冲突，请先检查 plan.conflicts。")
-        state = plan["state"]
-        if init_git and plan["git_init"] == "blocked_nested_git":
-            raise WorkflowError("目标位于已有 Git 仓库，拒绝嵌套建仓。")
-        initialize = init_git and (state == "Empty" or (
-            state == "LocalCodeNoGit" and confirmed
-        ))
-        if _proposal(root, mode) != plan:
-            raise WorkflowError("目标状态已变化，请重新生成提案。")
-        facts = detect(root)
-        previous, _ = _manifest(root)
-        git_repo = initialize or state == "GitRepo"
-        if initialize or (
-            state == "GitRepo" and (
-                _git_model(previous) != GIT_MODEL_V2
-                or ref_commit(root, WORKFLOW_REF) is None
-                or ref_commit(root, PUBLISH_REF) is None
-            )
-        ):
-            old_refs = {ref: ref_commit(root, ref) for ref in (
-                WORKFLOW_REF, PUBLISH_REF
-            )} if not initialize else {}
-            bootstrap = git_ops.init_v2_repo(root)
-            if not bootstrap["ok"]:
-                raise WorkflowError(str(bootstrap["error"]))
-            if initialize:
-                changed.append("git:init:v2")
-            for name, ref in ((WORKFLOW_BRANCH, WORKFLOW_REF),
-                              (PUBLISH_BRANCH, PUBLISH_REF)):
-                if old_refs.get(ref) is None:
-                    changed.append(f"git:branch:{name}")
-        if git_repo:
-            directory, hooks = plan_hooks(root, {})
-            local_exclude = git_ops.ensure_local_model_exclude(root)
-            if not local_exclude["ok"]:
-                raise WorkflowError(str(local_exclude["error"]))
-            if local_exclude["added"]:
-                changed.append(git_ops.LOCAL_EXCLUDE_CHANGE)
-        for migration in plan["migrations"]:
-            source = local_path(root, migration["source"])
-            archive = local_path(root, migration["destination"])
-            content = source.read_bytes()
-            if sha256(content) != migration["sha256"]:
-                raise WorkflowError(f"迁移源已变化：{migration['source']}")
-            if archive.exists() and archive.read_bytes() != content:
-                raise WorkflowError(f"迁移归档已变化：{migration['destination']}")
-            if write_bytes(archive, content):
-                changed.append(migration["destination"])
-        managed = previous.get("managed_agents") is True
-        for name, template in _managed_documents().items():
-            target = local_path(root, name)
-            if target.exists() and name not in plan["replace"]:
-                continue
-            if write_bytes(target, render(template, facts.project_name,
-                                          facts.commands)):
-                changed.append(name)
-            if name == "AGENTS.md":
-                managed = True
-        scratch = local_path(root, ".rtree/.scratch")
-        if not scratch.exists():
-            scratch.mkdir()
-            changed.append(".rtree/.scratch/")
-        hook_status = {}
-        if git_repo:
-            changed.extend(f"git:hook:{name}" for name in install_hooks(
-                directory, hooks
-            ))
-            hook_status = hook_digests(root)
-        manifest = _manifest_data(
-            previous,
-            hook_status,
-            git_model=GIT_MODEL_V2,
-            migrations=plan["migrations"],
-            managed_agents=managed,
-            policy_sections={name: plan[name] for name in default_sections()},
+        checked_lang = _normalize_lang(lang)
+        language_template_root(checked_lang)
+        return _setup(
+            root,
+            lang=checked_lang,
+            dry_run=bool(dry_run),
+            init_git=bool(init_git),
+            no_hooks=bool(no_hooks),
+            publish_branch=publish_branch,
+            root_resolutions=root_resolutions,
+            converge_publish_branch=bool(converge_publish_branch),
         )
-        if write_bytes(local_path(root, MANIFEST_PATH), _json_bytes(manifest)):
-            changed.append(MANIFEST_PATH)
-        todo = _semantic_todos(root, facts)
-        return {"ok": True, "needs_confirmation": False, "plan": plan,
-                "changed": changed, "semantic_todos": todo,
-                "manifest": manifest, "local_exclude": local_exclude}
     except _ERRORS as exc:
-        return {**_failure(exc), "changed": changed, "plan": plan,
-                "needs_confirmation": False, "local_exclude": local_exclude}
-
-
-def _validate_manifest(
-    root: Path, hooks: dict[str, str], manifest: _Result, status: str,
-    model: str,
-) -> list[str]:
-    if status in ("missing", "invalid"):
-        label = "缺失" if status == "missing" else "无效"
-        return [f"{label}模板指纹清单：{MANIFEST_PATH}"]
-    errors: list[str] = []
-    version = manifest.get("template_version")
-    legacy_templates = model == GIT_MODEL_V1 and version == _V1_TEMPLATE_VERSION
-    if version != TEMPLATE_VERSION and not legacy_templates:
-        errors.append(f"模板版本过期：{MANIFEST_PATH}，应为 {TEMPLATE_VERSION}")
-    if manifest.get("branch") != WORKFLOW_BRANCH:
-        errors.append(f"清单分支漂移：{MANIFEST_PATH}，应为 {WORKFLOW_BRANCH}")
-    if model == GIT_MODEL_V2 and manifest.get("publish_branch") != PUBLISH_BRANCH:
-        errors.append(f"清单发布分支漂移：{MANIFEST_PATH}，应为 {PUBLISH_BRANCH}")
-    if manifest.get("hooks_sha256") != hooks:
-        errors.append(f"清单中的 Git 钩子 SHA256 与实际文件不一致：{MANIFEST_PATH}")
-    if "templates_sha256" in manifest or model == GIT_MODEL_V2:
-        expected = _template_hashes()
-        if legacy_templates:
-            expected.pop(_SCRATCH_IGNORE, None)
-            expected["AGENTS.md"] = _V1_AGENTS_HASH
-        if manifest.get("templates_sha256") != expected:
-            errors.append(f"模板 SHA256 已过期：{MANIFEST_PATH}")
-    migrations = manifest.get("migrated_rules")
-    if not isinstance(migrations, list):
-        errors.append(f"缺少迁移列表：{MANIFEST_PATH}")
-    else:
-        history = _migration_history(migrations)
-        if len(history) != len(migrations):
-            errors.append(f"迁移列表存在无效记录：{MANIFEST_PATH}")
-        for record in history:
-            name = record["destination"]
-            if not name.startswith(f"{SKILL_DIR}/"):
-                errors.append(f"迁移归档不在允许目录：{name}")
-            elif _digest_optional(local_path(root, name)) != record["sha256"]:
-                errors.append(f"迁移归档缺失或 SHA256 不匹配：{name}")
-    return errors
+        return {
+            "ok": False,
+            "dry_run": bool(dry_run),
+            "error": str(exc),
+        }
 
 
 def _check_documents(
-    root: Path, errors: list[str], metrics: _Result, *, git_model: str,
+    root: Path, errors: list[str], metrics: _Result,
 ) -> None:
-    candidates: list[Path] = []
+    """Check required files, line limits, links, and placeholders."""
+    candidates: list[tuple[str, Path]] = []
+    seen: set[Path] = set()
     for name in REQUIRED_FILES:
-        path = local_path(root, name)
+        try:
+            path = local_path(root, name)
+        except WorkflowError as error:
+            errors.append(str(error))
+            continue
         if not path.is_file():
-            errors.append(f"缺少必备文件：{name}")
-        elif name == "AGENTS.md":
-            candidates.append(path)
-    metadata = local_path(root, ".rtree")
-    if metadata.is_dir():
-        candidates.extend(path for path in files_under(metadata, skip=_DRAFTS)
-                          if path.suffix.lower() == ".md")
+            errors.append(f"Missing required file: {name}.")
+            continue
+        if path not in seen:
+            seen.add(path)
+            candidates.append((name, path))
+    metadata: Path | None = None
+    try:
+        metadata = local_path(root, ".rtree")
+    except WorkflowError as error:
+        errors.append(str(error))
+    if metadata is not None and metadata.is_dir():
+        try:
+            for path in files_under(
+                metadata, skip=(".scratch", ".git")
+            ):
+                if path.suffix.lower() != ".md" or path in seen:
+                    continue
+                relative = path.relative_to(root).as_posix()
+                seen.add(path)
+                candidates.append((relative, path))
+        except WorkflowError as error:
+            errors.append(str(error))
     metrics["markdown_files"] = len(candidates)
-    for path in candidates:
-        name = path.relative_to(root).as_posix()
+    for name, path in candidates:
         try:
             text = path.read_text(encoding="utf-8-sig")
-        except UnicodeError:
-            errors.append(f"Markdown 文件不是有效 UTF-8：{name}")
+        except (OSError, UnicodeError) as error:
+            errors.append(
+                f"Markdown file is not readable UTF-8: {name}: {error}"
+            )
             continue
         count = len(text.splitlines())
         if name in LINE_LIMITS:
             metrics["line_counts"][name] = count
-            if count > LINE_LIMITS[name]:
-                errors.append(f"{name} 超出行数门禁：{count} > {LINE_LIMITS[name]}")
+            limit = LINE_LIMITS[name]
+            if count > limit:
+                errors.append(
+                    f"{name} exceeds the line limit: {count} > {limit}."
+                )
         for line, target in _markdown.broken_links(root, path, text):
-            errors.append(f"{name}:{line} Markdown 断链：{target}")
+            errors.append(
+                f"{name}:{line} broken Markdown link: {target}."
+            )
         for line, token in _markdown.placeholders(text):
-            errors.append(f"{name}:{line} 未替换占位符：{token}")
-        if name == "AGENTS.md":
-            labels = {
-                "legacy_rules_section": "含旧「R-Tree 核心工作流铁律」章节",
-                "missing_misc_route": "缺少 .rtree/.misc/ 路由",
-                "legacy_workflow_branch": "含旧 workflow 分支引用或 Git 规范",
-            }
-            drift = _markdown.agents_drift(text)
-            if git_model == GIT_MODEL_V1 and not any(
-                _markdown._branch_line(line) != line
-                for _, line, commands in _markdown._entry_lines(text)
-                if not commands
-            ):
-                drift = [code for code in drift if code != "legacy_workflow_branch"]
-            errors.extend(f"AGENTS.md {labels[code]}" for code in drift)
+            errors.append(
+                f"{name}:{line} unresolved placeholder: {token}."
+            )
 
 
-def _state_semantics(value: str) -> str | None:
-    text = value.strip().lower()
-    if not text or text.startswith("[填写："):
-        return None
-    marker = re.match(r"^`?\[([ >x-])\]`?", text)
-    if marker:
-        return {
-            " ": "pending", ">": "active", "x": "completed", "-": "cancelled",
-        }[marker.group(1)]
-    if re.match(r"^(?:已取消|取消|cancelled\b|canceled\b)", text):
-        return "cancelled"
-    if any(token in text for token in (
-        "已完成", "完成", "accepted", "implemented",
-    )):
-        return "completed"
-    if any(token in text for token in (
-        "进行中", "实施中", "in progress",
-    )):
-        return "active"
-    if any(token in text for token in ("待办", "未开始", "proposed", "pending")):
-        return "pending"
-    return None
-
-
-def _read_detail_state(path: Path) -> tuple[str | None, int | None]:
+def _detail_state(path: Path) -> tuple[str | None, int | None]:
+    """Read an explicit task-detail status marker from a Markdown file."""
     try:
         lines = path.read_text(encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeError):
         return None, None
-    patterns = (
-        re.compile(
-            r"^\s*(?:[-*+]\s+)?\*\*(?:状态|当前状态)：\*\*\s*(.+?)\\?\s*$"
-        ),
-        re.compile(r"^\s*\|\s*当前状态\s*\|\s*([^|]+)\|"),
-    )
     for number, line in enumerate(lines, 1):
-        for pattern in patterns:
-            match = pattern.match(line)
-            if match:
-                return _state_semantics(match.group(1)), number
+        match = _DETAIL_STATUS_RE.match(line)
+        if match is None:
+            continue
+        value = match.group(1).rstrip("\\").strip()
+        return _markdown.parse_explicit_state(value), number
     return None, None
 
 
-def _cancelled_detail_warnings(
-    root: Path, detail: Path, actual: str | None,
-) -> list[str]:
-    """Report missing fields only for explicitly cancelled task nodes."""
-    name = detail.relative_to(root).as_posix()
-    warnings: list[str] = []
-    if actual is None:
-        warnings.append(f"取消节点 {name} 缺少明确状态：[-] 已取消")
+def _state_cross_check(root: Path, errors: list[str]) -> None:
+    """Cross-check explicit STATE.md markers against task-spec statuses."""
     try:
-        text = detail.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError):
-        return warnings
-    fields: dict[str, str] = {}
-    for line in text.splitlines():
-        match = re.match(
-            r"^\s*(?:[-*+]\s+)?\*\*(取消原因|归档引用|替代依据)：\*\*"
-            r"\s*(.*?)\\?\s*$",
-            line,
-        )
-        if match:
-            fields[match.group(1)] = match.group(2).strip().strip("`").strip()
-    if not fields.get("取消原因"):
-        warnings.append(f"取消节点 {name} 缺少非空取消原因")
-    archive = fields.get("归档引用", "")
-    if not archive:
-        warnings.append(f"取消节点 {name} 缺少归档引用（可先记录拟归档引用）")
-    elif not re.search(
-        r"refs/tags/archive/abandoned/(?:feat|fix|refactor)/[^\s`]+/"
-        r"(?:[0-9a-f]{64}|[0-9a-f]{40})(?=[`\s]|$)", archive,
-    ):
-        warnings.append(f"取消节点 {name} 归档引用须为完整 abandoned Tag 引用")
-    for number in re.findall(r"ADR-(\d{4})", fields.get("替代依据", "")):
-        directory = local_path(root, ".rtree/.decisions-files")
-        if not any(directory.glob(f"{number}-*.md")):
-            warnings.append(f"取消节点 {name} 替代依据指向缺失 ADR-{number}")
-    return warnings
-
-
-_FOCUS_HEADING = re.compile(r"当前研发焦点|current\s+focus", re.I)
-_FOCUS_LEADING_MARKER = re.compile(r"^\s*[-*+]\s+`?\[([ >xX-])\]`?")
-_FOCUS_INLINE_TERMINAL = re.compile(
-    r"(?:^\s*\|\s*|[：:|｜]\s*)`?\[([xX-])\]`?(?=$|[\s：:|｜，。；])"
-)
-_FOCUS_ACTIVE_HINT = re.compile(
-    r"`?\[>\]`?|进行中|实施中|阻塞|blocked|in\s+progress", re.I,
-)
-_FOCUS_TERMINAL_TEXT = re.compile(
-    r"(?:[（(]\s*(?P<paren>已完成|已发版|已取消|已废弃|已归档"
-    r"|cancelled|canceled)(?:[，,;；\s][^）)]*)?[）)]"
-    r"|[：:|｜]\s*(?P<sep>已完成|已发版|已取消|已废弃|已归档)"
-    r"|^\s*[-*+]\s+(?P<lead>已完成|已发版|已取消)(?:[：:，。；\s]|$))",
-    re.I,
-)
-_FOCUS_STATE_LINK = re.compile(
-    r"\]\((?:<)?([^)>]*\.state-files/[^)>]+)(?:>)?\)"
-)
-
-
-def _resolve_state_detail(root: Path, target: str) -> tuple[str, Path]:
-    if target.startswith(".state-files/"):
-        normalized = ".rtree/" + target
-    elif not target.startswith(".rtree/"):
-        normalized = ".rtree/" + target.lstrip("./")
-    else:
-        normalized = target
-    return normalized, local_path(root, normalized)
-
-
-def _focus_warning(line: int, label: str) -> str:
-    return (
-        f"STATE.md:{line} 「当前研发焦点」仅保留进行中（[>]）或阻塞节点，"
-        f"建议将{label}条目移出至「阶段进度总览」与「最近更新」"
-    )
-
-
-def _state_focus_warnings(root: Path) -> list[str]:
-    """Gently warn when Current Focus still lists completed or cancelled items."""
-    state = local_path(root, ".rtree/STATE.md")
-    if not state.is_file():
-        return []
+        state_path = local_path(root, ".rtree/STATE.md")
+    except WorkflowError:
+        return
+    if not state_path.is_file():
+        return
     try:
-        text = state.read_text(encoding="utf-8-sig")
+        text = state_path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
-        return []
-    warnings: list[str] = []
-    focus_level = 0
-    for number, line in _markdown._unfenced(_markdown._without_comments(text)):
-        heading = _markdown._HEADING.match(line)
-        if heading:
-            level = len(heading.group(1))
-            if focus_level and level <= focus_level:
-                focus_level = 0
-            if _FOCUS_HEADING.search(heading.group(2)):
-                focus_level = level
-            continue
-        if not focus_level or not line.strip():
-            continue
-        leading = _FOCUS_LEADING_MARKER.match(line)
-        if leading:
-            mark = _state_semantics(f"[{leading.group(1)}]")
-            if mark in ("completed", "cancelled"):
-                label = "已完成" if mark == "completed" else "已取消"
-                warnings.append(_focus_warning(number, label))
-            continue
-        if not _FOCUS_ACTIVE_HINT.search(line):
-            inline = _FOCUS_INLINE_TERMINAL.search(line)
-            if inline:
-                mark = _state_semantics(f"[{inline.group(1)}]")
-                label = "已完成" if mark == "completed" else "已取消"
-                warnings.append(_focus_warning(number, label))
-                continue
-            terminal = _FOCUS_TERMINAL_TEXT.search(line)
-            if terminal:
-                raw = (
-                    terminal.group("paren")
-                    or terminal.group("sep")
-                    or terminal.group("lead")
-                    or ""
-                ).lower()
-                if raw in ("已取消", "已废弃", "cancelled", "canceled"):
-                    label = "已取消"
-                elif raw == "已发版":
-                    label = "已发版"
-                else:
-                    label = "已完成"
-                warnings.append(_focus_warning(number, label))
-                continue
-        linked_states: list[str] = []
-        for target in _FOCUS_STATE_LINK.findall(line):
-            _, detail = _resolve_state_detail(root, target)
-            if detail.is_file():
-                actual, _ = _read_detail_state(detail)
-                if actual:
-                    linked_states.append(actual)
-        if "active" not in linked_states:
-            if "completed" in linked_states:
-                warnings.append(_focus_warning(number, "已完成"))
-            elif "cancelled" in linked_states:
-                warnings.append(_focus_warning(number, "已取消"))
-    return warnings
+        return
+    lines = text.splitlines()
+    cache: dict[Path, tuple[str | None, int | None]] = {}
 
-
-def _state_cross_checks(root: Path) -> tuple[list[str], list[str]]:
-    """Cross-check STATE markers against explicit detail-file metadata."""
-    state = local_path(root, ".rtree/STATE.md")
-    if not state.is_file():
-        return [], []
-    try:
-        lines = state.read_text(encoding="utf-8-sig").splitlines()
-    except (OSError, UnicodeError):
-        return [], []
-    link_pattern = re.compile(
-        r"^\s*-\s+(?:[`']?)(?:\[([ >xX-])\])(?:[`']?).*?\]\((?:<)?"
-        r"([^)>]*\.state-files/[^)>]+)(?:>)?\)"
-    )
-    errors: list[str] = []
-    warnings: list[str] = []
-    branch = current_branch(root) if local_path(root, ".git").exists() else None
-    feature_branch = bool(branch and branch != WORKFLOW_BRANCH
-                          and branch != "repo-publish")
-    checked: set[Path] = set()
-    for number, line in enumerate(lines, 1):
-        match = link_pattern.match(line)
-        if not match:
-            continue
-        marker = _state_semantics(f"[{match.group(1)}]")
-        target, detail = _resolve_state_detail(root, match.group(2))
-        if not detail.is_file():
-            errors.append(f"STATE.md:{number} 指向缺失详档：{target}")
-            continue
-        actual, detail_line = _read_detail_state(detail)
-        checked.add(detail)
-        if marker == "cancelled" or actual == "cancelled":
-            warnings.extend(_cancelled_detail_warnings(root, detail, actual))
-        if marker is None or actual is None or marker == actual:
-            continue
-        location = f"{target}:{detail_line or 1}"
-        message = (f"状态冲突：STATE.md:{number} 为 {marker}，"
-                   f"详档 {location} 为 {actual}")
-        if feature_branch:
-            warnings.append(message + "；特性分支暂缓更新总索引")
+    def lookup(target: str) -> tuple[str | None, int | None, str | None]:
+        clean = target.split("#", 1)[0].strip()
+        if not clean:
+            return None, None, None
+        normalized = clean.replace("\\", "/")
+        if normalized.startswith(".rtree/"):
+            relative = normalized
         else:
-            errors.append(message)
-    directory = local_path(root, ".rtree/.state-files")
-    if directory.is_dir():
-        for detail in sorted(directory.rglob("*.md")):
-            if detail in checked:
-                continue
-            actual, _ = _read_detail_state(detail)
-            if actual == "cancelled":
-                warnings.extend(_cancelled_detail_warnings(root, detail, actual))
-    return errors, warnings
+            relative = posixpath.normpath(
+                posixpath.join(".rtree", normalized)
+            )
+        if relative.startswith("../") or relative == "..":
+            return None, None, None
+        try:
+            detail = local_path(root, relative)
+        except WorkflowError:
+            return None, None, None
+        if not detail.is_file():
+            return None, None, None
+        if detail not in cache:
+            cache[detail] = _detail_state(detail)
+        status, line_no = cache[detail]
+        return status, line_no, relative
 
-
-def _decision_semantics(value: str) -> str | None:
-    text = value.strip().lower()
-    if "accept" in text or "implement" in text or "采纳" in text or "接受" in text:
-        return "accepted"
-    if "supersed" in text or "取代" in text:
-        return "superseded"
-    if "roll" in text or "回滚" in text:
-        return "rolled-back"
-    if "deprecated" in text or "废弃" in text:
-        return "deprecated"
-    if "accept" in text or "implement" in text or "采纳" in text or "接受" in text:
-        return "accepted"
-    if "propos" in text or "提议" in text:
-        return "proposed"
-    return None
-
-
-def _decision_cross_checks(root: Path) -> tuple[list[str], list[str]]:
-    """Cross-check the decision index with formal ADR documents."""
-    index = local_path(root, ".rtree/DECISION.md")
-    if not index.is_file():
-        return [], []
-    try:
-        lines = index.read_text(encoding="utf-8-sig").splitlines()
-    except (OSError, UnicodeError):
-        return [], []
-    link = re.compile(
-        r"ADR-(?P<number>\d{4}).*?\]\((?:<)?(?P<path>[^)>]*\.decisions-files/[^)>]+)"
-    )
-    indexed: dict[str, tuple[str, str | None, int]] = {}
-    errors: list[str] = []
-    warnings: list[str] = []
     for number, line in enumerate(lines, 1):
-        if "<!--" in line or "0000" in line:
+        marker = _markdown.parse_explicit_state(line)
+        if marker is None:
             continue
-        match = link.search(line)
-        if not match:
-            continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        status = cells[1] if len(cells) > 1 else line
-        key = match.group("number")
-        indexed[key] = (match.group("path").removeprefix("./"),
-                        _decision_semantics(status), number)
-    directory = local_path(root, ".rtree/.decisions-files")
-    formal: dict[str, tuple[str, str | None, int]] = {}
-    if directory.is_dir():
-        for path in sorted(directory.glob("*.md")):
-            match = re.match(r"(?P<number>\d{4})-", path.name)
-            if not match or match.group("number") == "0000":
+        for target in _STATE_LINK_RE.findall(line):
+            actual, detail_line, relative = lookup(target)
+            if actual is None or relative is None:
                 continue
-            actual, detail_line = _read_detail_state(path)
+            if actual != marker:
+                errors.append(
+                    f"State mismatch: STATE.md:{number} is {marker}, "
+                    f"but {relative}:{detail_line or 1} is {actual}."
+                )
+    for index, line in enumerate(lines):
+        heading = _HEADING_RE.match(line)
+        if heading is None:
+            continue
+        level = len(heading.group(1))
+        title = heading.group(2)
+        marker = _markdown.parse_explicit_state(title)
+        stage_match = _STAGE_ID_RE.search(title)
+        if marker is None or stage_match is None:
+            continue
+        end = index + 1
+        while end < len(lines):
+            nested = _HEADING_RE.match(lines[end])
+            if (
+                nested is not None
+                and len(nested.group(1)) <= level
+            ):
+                break
+            end += 1
+        block = "\n".join(lines[index:end])
+        stage_id = stage_match.group(0)
+        for target in _STATE_LINK_RE.findall(block):
+            if not target.split("#", 1)[0].endswith("_stage.md"):
+                continue
+            actual, detail_line, relative = lookup(target)
+            if actual is None or relative is None:
+                continue
+            if actual != marker:
+                errors.append(
+                    f"Stage status mismatch: STATE.md:{index + 1} marks "
+                    f"{stage_id} as {marker}, but "
+                    f"{relative}:{detail_line or 1} is {actual}."
+                )
+
+
+def _decision_status(value: str) -> str | None:
+    """Classify ADR status text without false supersession hits."""
+    return _markdown.parse_decision_status(value)
+
+
+def _decision_cross_check(root: Path, errors: list[str]) -> None:
+    """Cross-check the DECISION.md index against formal ADR files."""
+    try:
+        index_path = local_path(root, ".rtree/DECISION.md")
+    except WorkflowError:
+        return
+    if not index_path.is_file():
+        return
+    try:
+        lines = index_path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return
+    indexed: dict[str, tuple[str, str | None, int]] = {}
+    table_rows: list[tuple[int, str]] = []
+    archived = False
+
+    def parse_rows() -> None:
+        if not table_rows:
+            return
+        header = table_rows[0][1].strip("|").split("|")
+        header_cells = [cell.strip().casefold() for cell in header]
+        status_col: int | None = None
+        for col, cell in enumerate(header_cells):
+            if cell in ("status", "状态"):
+                status_col = col
+                break
+        body = table_rows[1:]
+        if body and all(
+            _TABLE_SEPARATOR_RE.match(
+                cell.strip().replace(" ", "")
+            )
+            for cell in body[0][1].strip("|").split("|")
+        ):
+            body = body[1:]
+        for row_number, row in body:
+            if "<!--" in row:
+                continue
+            link = _DECISION_LINK_RE.search(row)
+            if link is None:
+                continue
+            target = link.group(1).strip()
+            basename = posixpath.basename(
+                target.split("#", 1)[0].replace("\\", "/")
+            )
+            number_match = re.match(r"(\d{4})-", basename)
+            if number_match is not None:
+                adr_number = number_match.group(1)
+            else:
+                number_match = _ADR_NUMBER_RE.search(row)
+                if number_match is None:
+                    continue
+                adr_number = number_match.group(1)
+            if adr_number == "0000":
+                continue
+            cells = [
+                cell.strip() for cell in row.strip("|").split("|")
+            ]
+            indexed_status: str | None = None
+            if status_col is not None and status_col < len(cells):
+                indexed_status = _decision_status(cells[status_col])
+            if indexed_status is None:
+                if archived:
+                    for cell in cells[1:]:
+                        parsed = _decision_status(cell)
+                        if parsed is not None:
+                            indexed_status = parsed
+                            break
+                elif status_col is None:
+                    indexed_status = "accepted"
+            indexed[adr_number] = (target, indexed_status, row_number)
+        table_rows.clear()
+
+    for number, line in enumerate(lines, 1):
+        heading = _HEADING_RE.match(line)
+        stripped = line.strip()
+        if heading is not None:
+            parse_rows()
+            archived = bool(
+                _ARCHIVED_HEADING_RE.search(heading.group(2))
+            )
+            continue
+        if stripped.startswith("|"):
+            table_rows.append((number, stripped))
+        else:
+            parse_rows()
+    parse_rows()
+    formal: dict[str, tuple[str, str | None, int]] = {}
+    try:
+        directory = local_path(root, ".rtree/.decisions-files")
+    except WorkflowError:
+        directory = None
+    if directory is not None and directory.is_dir():
+        for path in sorted(directory.glob("*.md")):
+            name_match = re.match(r"(\d{4})-", path.name)
+            if name_match is None or name_match.group(1) == "0000":
+                continue
+            actual_status: str | None = None
+            status_line = 1
             try:
                 text = path.read_text(encoding="utf-8-sig")
             except (OSError, UnicodeError):
                 text = ""
-            decision_state = None
-            for state_line in text.splitlines():
-                match_state = re.match(r"^\s*\*\*状态：\*\*\s*(.+)", state_line)
-                if match_state:
-                    decision_state = _decision_semantics(
-                        match_state.group(1).rstrip("\\")
-                    )
-                    break
-            formal[match.group("number")] = (
-                path.name, decision_state, detail_line or 1
-            )
-    for number, (target, indexed_state, line) in indexed.items():
-        expected = formal.get(number)
-        if expected is None:
-            errors.append(f"DECISION.md:{line} 指向缺失 ADR：{target}")
-            continue
-        if Path(target).name != expected[0]:
-            errors.append(f"ADR 编号/文件名不一致：DECISION.md:{line} {target}，"
-                          f"实际 {expected[0]}")
-        if (indexed_state and expected[1] and indexed_state != expected[1]
-                and indexed_state != "proposed"):
-            errors.append(f"ADR 状态冲突：DECISION.md:{line} 为 {indexed_state}，"
-                          f"{expected[0]}:{expected[2]} 为 {expected[1]}")
-    for number, (name, state, line) in formal.items():
-        if number not in indexed:
-            message = f"ADR 未登记：.rtree/.decisions-files/{name}:{line}"
-            if state in {"accepted", "superseded", "deprecated", "rolled-back"}:
-                errors.append(message)
-            elif state != "proposed":
-                warnings.append(message)
-    return errors, warnings
-
-
-def _workspace_policy_audit(
-    root: Path, manifest: _Result, changes: list[dict[str, str]],
-) -> list[dict]:
-    violations = [
-        {**item, "scope": "workspace_root"} for item in scan_root(root, manifest)
-    ]
-    for scope in ("staged", "unstaged", "untracked"):
-        paths = git_ops.projected_paths({
-            item["path"] for item in changes
-            if item["scope"] == scope and not item["status"].startswith("D")
-        })
-        violations.extend(
-            {**item, "scope": scope} for item in audit_paths(manifest, sorted(paths))
-        )
-    return violations
-
-
-def _policy_error(item: dict) -> str:
-    return f"发布策略违规（{item['scope']}）{item['path']}：{item['reason']}"
-
-
-def rtree_sync_check(path: str | Path) -> _Result:
-    """Report workspace policy violations and read-only synchronization reminders."""
-    try:
-        root = project_root(path)
-        git_repo = local_path(root, ".git").exists()
-        changes = git_ops.worktree_changes(root) if git_repo else []
-        branch = current_branch(root) if git_repo else None
-        manifest, status = _manifest(root)
-        violations = []
-        history_baseline = None
-        try:
-            if status == "missing" and not git_repo:
-                manifest = {"template_version": TEMPLATE_VERSION, **default_sections()}
-            validate_manifest(manifest)
-            violations = _workspace_policy_audit(root, manifest, changes)
-            if git_repo:
-                committed, history_baseline = _committed_policy_audit(root, manifest)
-                violations.extend(committed)
-            else:
-                git_ops.public_history_baseline(root, manifest, None)
-        except WorkflowError as exc:
-            policy_error = str(exc)
-        else:
-            policy_error = None
-        state_errors, state_warnings = _state_cross_checks(root)
-        focus_warnings = _state_focus_warnings(root)
-        return _sync_report(
-            branch, changes, violations, history_baseline,
-            state_errors, state_warnings, focus_warnings,
-            policy_error=policy_error, git_repo=git_repo,
-        )
-    except _ERRORS as exc:
-        return _failure(exc)
-
-
-def _sync_report(
-    branch: str | None, changes: list[dict[str, str]], violations: list[dict],
-    history_baseline: _Result | None, state_errors: list[str],
-    state_warnings: list[str], focus_warnings: list[str], *,
-    policy_error: str | None = None, git_repo: bool = True,
-) -> _Result:
-    """Format one sync report from completed checks without sharing their state."""
-    changes = deepcopy(changes)
-    violations = deepcopy(violations)
-    history_baseline = deepcopy(history_baseline)
-    state_errors = list(state_errors)
-    state_warnings = list(state_warnings)
-    focus_warnings = list(focus_warnings)
-    warnings: list[str] = _history_baseline_warnings(history_baseline)
-    paths = {change["path"] for change in changes}
-    rtree_paths = {path for path in paths if path.startswith(".rtree/")}
-    state_paths = {path for path in rtree_paths if ".state-files/" in path}
-    decision_paths = {path for path in rtree_paths if ".decisions-files/" in path}
-    mainline = branch == WORKFLOW_BRANCH
-    suggestions: list[dict[str, Any]] = []
-
-    source_paths = {path for path in paths if (
-        path.startswith(("src/", "templates/", "skills/"))
-        or ("/" not in path and path.endswith((".py", ".toml", ".yaml", ".yml")))
-    )}
-    if source_paths and not state_paths:
-        suggestions.append({"target": ".rtree/.state-files/",
-                            "reason": "源码、模板或 Skill 有变更但未更新功能详档。",
-                            "triggers": sorted(source_paths), "priority": "medium"})
-    if (state_paths or source_paths) and ".rtree/STATE.md" not in paths:
-        reason = ("同步 STATE.md 总索引。" if mainline else
-                  "特性分支暂缓改总索引，合回后再同步 STATE.md")
-        suggestions.append({"target": ".rtree/STATE.md", "reason": reason,
-                            "triggers": sorted(state_paths | source_paths),
-                            "priority": "high" if mainline else "low"})
-    formal_decisions = {path for path in decision_paths
-                        if not path.endswith("0000-adr-template.md")}
-    if formal_decisions and ".rtree/DECISION.md" not in paths:
-        suggestions.append({"target": ".rtree/DECISION.md",
-                            "reason": "ADR 文件已变更但决策索引未同步。",
-                            "triggers": sorted(formal_decisions), "priority": "high"})
-    structural = {change["path"] for change in changes
-                  if change["status"].startswith(("A", "D")) and
-                  change["path"].startswith(("src/", "templates/", "skills/"))}
-    if structural and ".rtree/OVERVIEW.md" not in paths:
-        suggestions.append({"target": ".rtree/OVERVIEW.md",
-                            "reason": "顶层源码、模板或 Skill 拓扑变更，建议检查 OVERVIEW.md。",
-                            "triggers": sorted(structural), "priority": "low"})
-    errors = [_policy_error(item) for item in violations] + state_errors
-    warnings.extend(state_warnings + focus_warnings)
-    suggestions.extend(
-        {"target": ".rtree/.state-files/", "reason": warning,
-         "triggers": [], "priority": "medium"}
-        for warning in state_warnings
-    )
-    suggestions.extend(
-        {"target": ".rtree/STATE.md", "reason": warning,
-         "triggers": [".rtree/STATE.md"], "priority": "low"}
-        for warning in focus_warnings
-    )
-    if policy_error:
-        errors.insert(0, policy_error)
-    summary = f"检测到 {len(changes)} 项工作区变更，生成 {len(suggestions)} 条同步提醒。"
-    if violations or policy_error:
-        summary += " 发布策略门禁未通过，请升级清单或清理违规路径后重新检查。"
-    if state_errors:
-        summary += " 状态索引与详档不一致，请同步节点状态。"
-    if not errors and not changes and not suggestions:
-        summary = "工作区干净，无需同步提醒。" if git_repo else (
-            "工作区不是 Git 仓库，未发现可诊断变更。"
-        )
-    if _history_baseline_warnings(history_baseline):
-        summary += " 公开基线尖端仍有待清理路径。"
-    return {
-        "ok": not errors, "branch": branch, "changes": changes,
-        "suggestions": suggestions, "summary": summary,
-        "violations": violations, "errors": errors, "warnings": warnings,
-        "history_baseline": history_baseline,
-        **({"error": "；".join(errors)} if errors else {}),
-    }
-
-
-def _history_baseline_warnings(history_baseline: _Result | None) -> list[str]:
-    if history_baseline is None:
-        return []
-    return [
-        f"公开尖端仍为历史基线 {history_baseline['commit']}，待清理："
-        f"{item['path']} ({item['reason']})"
-        for item in history_baseline["violations"]
-    ]
-
-
-def _committed_policy_audit(
-    root: Path, manifest: _Result,
-) -> tuple[list[dict], _Result | None]:
-    violations = []
-    workflow = ref_commit(root, WORKFLOW_REF)
-    publish_oid = git_ops.public_tip(root)
-    baseline = git_ops.public_history_baseline(root, manifest, publish_oid)
-    head = ref_commit(root, "HEAD")
-    for scope, oid in (("development_tip", workflow), ("checkout", head)):
-        if oid is None or (scope == "checkout" and oid in (workflow, publish_oid)):
-            continue
-        violations.extend(
-            {**item, "scope": scope}
-            for item in git_ops.audit_tree(root, manifest, oid, project_tree=True)
-        )
-    history_baseline = None
-    if publish_oid is not None:
-        tip = git_ops.audit_tree(root, manifest, publish_oid)
-        history = git_ops.audit_history(root, manifest, publish_oid)
-        if baseline is not None:
-            history_baseline = {"commit": baseline, "violations": []}
-        if baseline == publish_oid and not history:
-            history_baseline["violations"] = [
-                {**item, "scope": "publish_tip"} for item in tip
-            ]
-        else:
-            violations.extend({**item, "scope": "publish_tip"} for item in tip)
-        violations.extend(
-            {**item, "scope": "publish_history"}
-            for item in history if item not in tip
-        )
-    return violations, history_baseline
-
-
-def _publish_gate_errors(root: Path, oid: str) -> list[str]:
-    errors: list[str] = []
-    for label, probe in (
-        ("尖端文件树", git_ops.tree_contains_workflow_metadata),
-        ("提交历史", git_ops.history_contains_workflow_metadata),
-    ):
-        try:
-            forbidden = probe(root, oid)
-        except _ERRORS as exc:
-            errors.append(f"{PUBLISH_BRANCH} {label}无法校验：{exc}")
-        else:
-            if forbidden:
-                errors.append(
-                    f"{PUBLISH_BRANCH} {label}含工作流元数据：{', '.join(forbidden)}"
+            for line_no, line in enumerate(text.splitlines(), 1):
+                match = _ADR_STATUS_RE.match(line)
+                if match is None:
+                    continue
+                actual_status = _decision_status(
+                    match.group(1).rstrip("\\").strip()
                 )
-    return errors
+                status_line = line_no
+                break
+            formal[name_match.group(1)] = (
+                path.name, actual_status, status_line
+            )
+    for adr_number, (target, indexed_status, line_no) in indexed.items():
+        expected = formal.get(adr_number)
+        if expected is None:
+            continue
+        actual_name, actual_status, actual_line = expected
+        target_name = posixpath.basename(
+            target.split("#", 1)[0].replace("\\", "/")
+        )
+        if target_name != actual_name:
+            errors.append(
+                f"ADR number/file mismatch: DECISION.md:{line_no} links "
+                f"{target_name} but the ADR file is {actual_name}."
+            )
+        if (
+            indexed_status
+            and actual_status
+            and indexed_status != actual_status
+            and indexed_status != "proposed"
+        ):
+            errors.append(
+                f"ADR status mismatch: DECISION.md:{line_no} says "
+                f"{indexed_status} but .rtree/.decisions-files/"
+                f"{actual_name}:{actual_line} says {actual_status}."
+            )
+    for adr_number, (name, actual_status, actual_line) in formal.items():
+        if adr_number in indexed:
+            continue
+        if actual_status in (
+            "accepted", "superseded", "deprecated", "rolled-back",
+        ):
+            errors.append(
+                f"ADR is missing from DECISION.md: "
+                f".rtree/.decisions-files/{name}:{actual_line}."
+            )
 
 
-def rtree_validate(
-    path: str | Path, check_diff: bool = False, *, diff: bool | None = None
+def _check_publish_isolation(
+    root: Path, publish_name: str, publish_oid: str, errors: list[str],
+) -> None:
+    """Reject workflow metadata on the publish branch tip or history."""
+    try:
+        leaked_tree = git_ops.tree_contains_workflow_metadata(
+            root, publish_oid,
+        )
+    except WorkflowError as error:
+        errors.append(
+            f"Cannot inspect publish branch '{publish_name}' tip: {error}"
+        )
+    else:
+        if leaked_tree:
+            errors.append(
+                f"Publish branch '{publish_name}' tip contains workflow "
+                f"metadata: {', '.join(leaked_tree)}; run "
+                "'rtree publish' to regenerate a clean publish commit."
+            )
+    try:
+        leaked_history = git_ops.history_contains_workflow_metadata(
+            root, publish_oid,
+        )
+    except WorkflowError as error:
+        errors.append(
+            f"Cannot inspect publish branch '{publish_name}' history: "
+            f"{error}"
+        )
+    else:
+        if leaked_history:
+            errors.append(
+                f"Publish branch '{publish_name}' history contains "
+                f"workflow metadata: {', '.join(leaked_history)}; "
+                "run 'rtree publish' to regenerate a clean publish "
+                "history."
+            )
+
+
+def _state_warnings(root: Path, warnings: list[str]) -> None:
+    """Append gentle focus and folding reminders for STATE.md."""
+    try:
+        state_path = local_path(root, ".rtree/STATE.md")
+    except WorkflowError:
+        return
+    if not state_path.is_file():
+        return
+    try:
+        text = state_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return
+    focus_level = 0
+    for line_number, line in _markdown._unfenced(
+        _markdown._without_comments(text)
+    ):
+        heading = _markdown._HEADING.match(line)
+        if heading is not None:
+            level = len(heading.group(1))
+            if focus_level and level <= focus_level:
+                focus_level = 0
+            if _FOCUS_HEADING_RE.search(heading.group(2)):
+                focus_level = level
+            continue
+        if not focus_level:
+            continue
+        marker = _markdown.parse_explicit_state(line)
+        if marker in ("completed", "cancelled"):
+            warnings.append(
+                f"STATE.md:{line_number} Current Focus lists a {marker} "
+                "item; move completed or cancelled items out of "
+                "Current Focus into the stage overview and updates."
+            )
+    try:
+        _new_text, changed, folded = _markdown.fold_state_md(
+            text, keep_recent=2
+        )
+    except ValueError:
+        changed = False
+        folded = []
+    if changed:
+        warnings.append(
+            "STATE.md has foldable completed stages ("
+            + ", ".join(folded)
+            + "); run 'rtree state fold' to merge them into lines."
+        )
+
+
+def _validate(
+    root: Path,
+    errors: list[str],
+    warnings: list[str],
+    info: list[str],
 ) -> _Result:
-    """Run read-only file, Markdown, hook, manifest, and drift gates."""
-    if diff is not None:
-        check_diff = diff
+    """Run every deterministic validation check for one project root."""
+    state = detect_state(root)
+    status, manifest_data, manifest_error = _read_manifest(root)
+    metrics: _Result = {
+        "line_counts": {},
+        "line_limits": dict(LINE_LIMITS),
+        "markdown_files": 0,
+        "hooks_sha256": {},
+    }
+    manifest_info: _Result = {
+        "status": status,
+        "path": MANIFEST_PATH,
+        "error": manifest_error,
+    }
+    if status == "missing":
+        errors.append(
+            f"Missing manifest {MANIFEST_PATH}; run 'rtree setup' to "
+            "initialize the project."
+        )
+    elif status == "v2_legacy":
+        errors.append(
+            "Legacy v2 manifest detected; run 'rtree setup' to migrate "
+            f"it to manifest template_version {TEMPLATE_VERSION}."
+        )
+    elif status == "invalid":
+        errors.append(
+            f"Invalid manifest {MANIFEST_PATH}: {manifest_error}; run "
+            "'rtree setup' after fixing it."
+        )
+    _check_documents(root, errors, metrics)
+    _state_cross_check(root, errors)
+    _decision_cross_check(root, errors)
+    metadata: Path | None = None
+    try:
+        metadata = local_path(root, ".rtree")
+    except WorkflowError as error:
+        errors.append(str(error))
+    if metadata is not None and metadata.is_dir():
+        try:
+            tree_paths = [
+                ".rtree/" + path.relative_to(metadata).as_posix()
+                for path in files_under(metadata, skip=(".git",))
+            ]
+        except WorkflowError as error:
+            errors.append(str(error))
+        else:
+            for first, second in _markdown.case_folding_collisions(
+                tree_paths
+            ):
+                errors.append(
+                    "Case-folding path collision under .rtree/: "
+                    f"{first} vs {second}."
+                )
+    effective = _effective_manifest(manifest_data, status)
+    violations: list[dict[str, object]] = []
+    try:
+        violations = scan_root(root, effective)
+    except WorkflowError as error:
+        errors.append(f"Cannot check workspace hygiene: {error}")
+    for item in violations:
+        path_name = str(item.get("path", ""))
+        rule_name = str(item.get("rule", ""))
+        errors.append(
+            f"Root hygiene violation: {path_name} matches "
+            f"workspace_hygiene.forbidden_root_entries ({rule_name}); "
+            "move it under .rtree/ or exempt it via 'rtree setup'."
+        )
+    hooks_enabled = True
+    if status in ("v3", "v2_legacy") and isinstance(manifest_data, dict):
+        hooks_enabled = bool(manifest_data.get("hooks_enabled", True))
+    git_info: _Result = {
+        "repository": state == "GitRepo",
+        "current_branch": None,
+        "workflow_branch_exists": False,
+        "publish_branch": None,
+        "publish_branch_exists": False,
+        "dirty_count": 0,
+    }
+    hooks_report: dict[str, Any] | None = None
+    archives: _Result = {"count": 0, "errors": [], "warnings": []}
+    if state == "GitRepo":
+        try:
+            git_ops.assert_git_root(root)
+            current = git_ops.current_branch(root)
+            workflow_oid = git_ops.ref_commit(root, WORKFLOW_REF)
+            git_info["current_branch"] = current
+            git_info["workflow_branch_exists"] = (
+                workflow_oid is not None
+            )
+            if workflow_oid is None:
+                errors.append(
+                    f"Missing development branch '{WORKFLOW_BRANCH}'; "
+                    "run 'rtree setup' to create the two-branch topology."
+                )
+            publish_name: str | None = None
+            if status in ("v3", "v2_legacy"):
+                try:
+                    publish_name = _manifest_publish_branch(
+                        manifest_data, status,
+                    )
+                except WorkflowError as error:
+                    errors.append(
+                        f"Invalid publish_branch in {MANIFEST_PATH}: {error}"
+                    )
+            git_info["publish_branch"] = publish_name
+            if publish_name is not None:
+                publish_oid = git_ops.ref_commit(
+                    root, f"refs/heads/{publish_name}"
+                )
+                git_info["publish_branch_exists"] = (
+                    publish_oid is not None
+                )
+                if publish_oid is None:
+                    errors.append(
+                        f"Missing publish branch '{publish_name}'; run "
+                        "'rtree setup' to create the two-branch topology."
+                    )
+                else:
+                    _check_publish_isolation(
+                        root, publish_name, publish_oid, errors,
+                    )
+            try:
+                report = _hook_report(
+                    root, git_repo=True, enabled=hooks_enabled,
+                )
+            except WorkflowError as error:
+                errors.append(
+                    f"Cannot inspect Git hooks: {error}; run "
+                    "'rtree setup' to repair hooks."
+                )
+            else:
+                hooks_report = report
+                metrics["hooks_sha256"] = report["digests"]
+                if status in ("v3", "v2_legacy") and hooks_enabled:
+                    for name in report["missing"]:
+                        errors.append(
+                            f"Git hook is missing: {name}; run "
+                            "'rtree setup' to install the hooks."
+                        )
+                    for name in report["drifted"]:
+                        errors.append(
+                            "Git hook content drifted from the "
+                            f"canonical template: {name}; run "
+                            "'rtree setup' to refresh hooks."
+                        )
+                    for name in report["not_executable"]:
+                        errors.append(
+                            f"Git hook is not executable: {name}; run "
+                            "'rtree setup' or make the hook executable."
+                        )
+            try:
+                inventory = branch_archive.inspect_abandoned_archives(
+                    root
+                )
+            except (OSError, ValueError, WorkflowError) as error:
+                errors.append(
+                    f"Cannot inspect abandoned branch archives: {error}"
+                )
+            else:
+                records = cast(
+                    list[object], inventory.get("records", [])
+                )
+                archive_errors = cast(
+                    list[str], inventory.get("errors", [])
+                )
+                archive_warnings = cast(
+                    list[str], inventory.get("warnings", [])
+                )
+                archive_info = cast(
+                    list[str], inventory.get("info", [])
+                )
+                archives = {
+                    "count": len(records),
+                    "errors": list(archive_errors),
+                    "warnings": list(archive_warnings),
+                }
+                errors.extend(archive_errors)
+                warnings.extend(archive_warnings)
+                info.extend(archive_info)
+            try:
+                changes = git_ops.worktree_changes(root)
+            except WorkflowError as error:
+                errors.append(
+                    f"Cannot read uncommitted changes: {error}"
+                )
+            else:
+                dirty_paths = sorted(
+                    {str(change["path"]) for change in changes}
+                )
+                git_info["dirty_count"] = len(dirty_paths)
+                if dirty_paths:
+                    shown = ", ".join(dirty_paths[:5])
+                    suffix = (
+                        f" (and {len(dirty_paths) - 5} more)"
+                        if len(dirty_paths) > 5 else ""
+                    )
+                    warnings.append(
+                        f"Working tree has {len(dirty_paths)} "
+                        f"uncommitted change(s): {shown}{suffix}; commit "
+                        "them before publishing."
+                    )
+                    outside = [
+                        item for item in dirty_paths
+                        if item != ".rtree"
+                        and not item.startswith(".rtree/")
+                    ]
+                    inside = [
+                        item for item in dirty_paths
+                        if item == ".rtree" or item.startswith(".rtree/")
+                    ]
+                    if outside and not inside:
+                        warnings.append(
+                            "Changes exist outside .rtree/ but .rtree/ "
+                            "has no updates; update .rtree/ state before "
+                            "committing."
+                        )
+        except WorkflowError as error:
+            errors.append(str(error))
+    else:
+        info.append(
+            "Not a Git repository; Git topology and hook checks were "
+            "skipped."
+        )
+    if hooks_report is None:
+        try:
+            hooks_report = _hook_report(
+                root, git_repo=False, enabled=hooks_enabled,
+            )
+        except WorkflowError as error:
+            hooks_report = {
+                "enabled": hooks_enabled,
+                "status": "missing",
+                "installed": [],
+                "drifted": [],
+                "missing": [],
+                "not_executable": [],
+                "directory": None,
+                "digests": {}
+            }
+            errors.append(
+                f"Cannot inspect Git hooks: {error}"
+            )
+    _state_warnings(root, warnings)
+    result: _Result = {
+        "ok": not errors,
+        "path": str(root),
+        "state": state,
+        "errors": errors,
+        "warnings": warnings,
+        "info": info,
+        "violations": violations,
+        "metrics": metrics,
+        "manifest": manifest_info,
+        "git": git_info,
+        "hooks": hooks_report,
+        "archives": archives,
+    }
+    if errors:
+        result["error"] = "; ".join(errors)
+    return result
+
+
+def rtree_validate(path: str | Path) -> _Result:
+    """Run the deterministic, read-only validation gate for a project."""
     errors: list[str] = []
     warnings: list[str] = []
     info: list[str] = []
-    metrics: _Result = {"line_counts": {}, "line_limits": LINE_LIMITS.copy()}
-    violations: list[dict] = []
-    history_baseline = None
-    sync_inputs: dict[str, Any] | None = None
     try:
         root = project_root(path)
-        manifest, status = _manifest(root)
-        model = _git_model(manifest) if status == "present" else None
-        spec = _is_spec_repository(root)
-        if model == GIT_MODEL_V1:
-            info.append("当前为 v1 Git 模型，可显式升级至 v2。")
-        if spec:
-            info.append("规范母库例外：允许追踪元数据，仍检查钩子和模板漂移。")
-        # With no valid manifest, still report current Markdown and hook drift.
-        effective_model = model or GIT_MODEL_V2
-        _check_documents(root, errors, metrics, git_model=effective_model)
-        state_errors, state_warnings = _state_cross_checks(root)
-        focus_warnings = _state_focus_warnings(root)
-        decision_errors, decision_warnings = _decision_cross_checks(root)
-        errors.extend(state_errors + decision_errors)
-        warnings.extend(state_warnings + focus_warnings + decision_warnings)
-        facts = detect(root)
-        hooks: dict[str, str] = {}
-        if model == GIT_MODEL_V2:
-            if not local_path(root, _SCRATCH_IGNORE).is_file():
-                errors.append(f"缺少受管资产：{_SCRATCH_IGNORE}")
-        if facts.state == "GitRepo":
-            assert_git_root(root)
-            inventory = _branch_archive_inventory(root)
-            errors.extend(inventory["errors"])
-            warnings.extend(inventory["warnings"])
-            info.extend(inventory["info"])
-            hooks = hook_digests(root)
-            expected = {
-                name: sha256(content) for name, content in hook_templates().items()
-            }
-            if model == GIT_MODEL_V1:
-                for name, digest in _V1_HOOK_HASHES.items():
-                    if hooks.get(name) == digest:
-                        expected[name] = digest
-            directory = hooks_directory(root)
-            for name in HOOK_NAMES:
-                if name not in hooks:
-                    errors.append(f"缺少 Git 钩子或钩子不是普通文件：{name}")
-                elif hooks[name] != expected[name]:
-                    errors.append(f"Git 钩子 SHA256 漂移：{name}")
-                elif os.name != "nt" and not (
-                    (directory / name).stat().st_mode & stat.S_IXUSR
-                ):
-                    errors.append(f"Git 钩子没有可执行权限：{name}")
-            if ref_commit(root, WORKFLOW_REF) is None:
-                if model == GIT_MODEL_V2:
-                    errors.append(f"缺少研发分支：{WORKFLOW_BRANCH}")
-                else:
-                    warnings.append(f"尚无 {WORKFLOW_BRANCH} 工作流分支。")
-            if model == GIT_MODEL_V2:
-                publish_oid = ref_commit(root, PUBLISH_REF)
-                if publish_oid is None:
-                    errors.append(f"缺少发布分支：{PUBLISH_BRANCH}")
-                else:
-                    errors.extend(_publish_gate_errors(root, publish_oid))
-            branch = current_branch(root)
-            workflow_checkout = branch == WORKFLOW_BRANCH or (
-                model == GIT_MODEL_V2 and branch is not None
-                and branch.startswith(_TOPIC_PREFIXES)
-            )
-            if not (spec or workflow_checkout) and any(
-                rule["path"] == "AGENTS.md" and rule["tracked"]
-                for rule in facts.rules
-            ):
-                warnings.append("AGENTS.md 已在当前分支跟踪；请核实隔离历史。")
-        elif model == GIT_MODEL_V2 and manifest.get("hooks_sha256"):
-            errors.append(
-                f"非 Git 仓库，无法校验 {WORKFLOW_BRANCH} 与 {PUBLISH_BRANCH}。"
-            )
-        else:
-            warnings.append("非 Git 仓库，跳过双钩子校验。")
-        errors.extend(_validate_manifest(root, hooks, manifest, status, effective_model))
-        if status == "present" and not (
-            model == GIT_MODEL_V1
-            and manifest.get("template_version") == _V1_TEMPLATE_VERSION
-            and not (
-                isinstance(manifest.get("publish_policy"), dict)
-                and "history_baseline" in manifest["publish_policy"]
-            )
-        ):
-            validate_manifest(manifest)
-            changes = git_ops.worktree_changes(root) if facts.state == "GitRepo" else []
-            violations = _workspace_policy_audit(root, manifest, changes)
-            if facts.state == "GitRepo":
-                committed, history_baseline = _committed_policy_audit(root, manifest)
-                violations.extend(committed)
-            else:
-                git_ops.public_history_baseline(root, manifest, None)
-            warnings.extend(_history_baseline_warnings(history_baseline))
-            errors.extend(
-                _policy_error(item) for item in violations
-                if item.get("kind") != "metadata" or model != GIT_MODEL_V2
-            )
-            if (
-                status == "present" and model == GIT_MODEL_V2
-                and facts.state == "GitRepo"
-            ):
-                sync_inputs = {
-                    "branch": branch, "changes": changes, "violations": violations,
-                    "history_baseline": history_baseline,
-                    "state_errors": state_errors, "state_warnings": state_warnings,
-                    "focus_warnings": focus_warnings,
-                }
-        metrics["hooks_sha256"] = hooks
+        return _validate(root, errors, warnings, info)
     except _ERRORS as exc:
         errors.append(str(exc))
-    info_payload: Any = info
-    if check_diff:
-        if sync_inputs is not None:
-            try:
-                sync_check = _sync_report(**sync_inputs)
-            except _ERRORS:
-                sync_check = rtree_sync_check(path)
-        else:
-            sync_check = rtree_sync_check(path)
-        if sync_check.get("ok"):
-            info_payload = {"messages": info, "sync_check": sync_check}
-            warnings.extend(
-                f"同步提醒：{item['target']}：{item['reason']}"
-                for item in sync_check.get("suggestions", [])
-            )
-        else:
-            warnings.append(f"同步诊断未完成：{sync_check.get('error', '未知错误')}")
-            info_payload = {"messages": info, "sync_check": sync_check}
+        return {
+            "ok": False,
+            "path": str(Path(path)),
+            "errors": errors,
+            "warnings": warnings,
+            "info": info,
+            "violations": [],
+            "metrics": {},
+            "error": str(exc),
+        }
+
+
+def _publish_failure(message: str, *, dry_run: bool) -> _Result:
+    """Return a publish failure with the frozen result key set."""
     return {
-        "ok": not errors,
-        "errors": errors,
-        "warnings": warnings,
-        "info": info_payload,
-        "metrics": metrics,
-        "violations": violations,
-        "history_baseline": history_baseline,
+        "ok": False,
+        "source_commit": "",
+        "previous_publish": None,
+        "publish_commit": None,
+        "publish_branch": None,
+        "tree": "",
+        "parents": [],
+        "changed": False,
+        "tags": [],
+        "dry_run": dry_run,
+        "audit": {"violations": []},
+        "message": None,
+        "message_warnings": [],
+        "pending_commits": [],
+        "dirty_files": [],
+        "warnings": [],
+        "tips": [],
+        "error": message,
     }
 
 
-def _migration_base(
-    root: Path, workflow_oid: str | None, publish_oid: str | None,
-) -> str:
-    base = next((oid for ref in ("refs/heads/main", "refs/heads/master", "HEAD")
-                 if (oid := ref_commit(root, ref)) is not None), None)
-    if base is None:
-        raise WorkflowError("缺少可用于 v2 迁移的业务基线提交。")
-    target = publish_oid or base
-    gate_errors = _publish_gate_errors(root, target)
-    if gate_errors:
-        raise WorkflowError("；".join(gate_errors))
-    for label, oid in (("业务基线", base), (WORKFLOW_BRANCH, workflow_oid)):
-        if oid is None:
-            continue
-        check = git_ops.git_result(root, "merge-base", oid, target)
-        if check.returncode == 1:
-            raise WorkflowError(f"{label}与发布分支没有共同祖先，拒绝迁移。")
-        if check.returncode != 0:
-            raise WorkflowError(check.stderr.decode("utf-8", errors="replace").strip())
-    return target
-
-
-def _upgrade_history_baseline(
-    root: Path,
-    manifest: ManifestData,
-    workflow_oid: str | None,
-    publish_oid: str | None,
-    *,
-    dry_run: bool,
-) -> _Result | None:
-    baseline = git_ops.public_history_baseline(root, manifest, publish_oid)
-    if workflow_oid is not None:
-        committed = git_ops.committed_manifest(root, workflow_oid)
-        policy = committed.get("publish_policy") if committed is not None else None
-        if isinstance(policy, dict) and "history_baseline" in policy:
-            trusted = git_ops.public_history_baseline(root, committed, publish_oid)
-            if baseline != trusted:
-                raise WorkflowError(
-                    f"工作区历史基线与已提交的历史基线 {trusted} 不一致，"
-                    "请恢复已提交的基线后重试。"
-                )
-    if publish_oid is None:
-        return None
-    violations = git_ops.audit_history(root, manifest, publish_oid)
-    if baseline is not None:
-        blockers = violations
-    else:
-        historical = {
-            **manifest,
-            "publish_policy": {**manifest["publish_policy"],
-                               "history_baseline": publish_oid},
-        }
-        blockers = git_ops.audit_history(root, historical, publish_oid)
-    if blockers:
-        details = "；".join(
-            _policy_error({**item, "scope": "publish_history"}) for item in blockers
-        )
-        raise WorkflowError(f"公开历史存在无法豁免的路径：{details}")
-    if baseline is not None:
-        return {"commit": baseline, "action": "preserved",
-                "reason": "保留现有公开历史基线。", "violations": []}
-    if violations:
-        manifest["publish_policy"]["history_baseline"] = publish_oid
-        return {"commit": publish_oid,
-                "action": "proposed" if dry_run else "added",
-                "reason": "现有公开历史命中项目发布路径策略。",
-                "violations": violations}
-    return None
-
-
-def rtree_upgrade(
+def rtree_publish(
     path: str | Path,
-    dry_run: bool = False,
-    upgrade_root_agents: bool = False,
     *,
-    migrate_to_v2: bool = False,
+    message: str | None = None,
+    source: str | None = None,
+    version: str | None = None,
+    upstream_commit: str | None = None,
+    strategy: str = "ff_only",
+    allow_dirty: bool = False,
+    dry_run: bool = False,
 ) -> _Result:
-    """Refresh managed assets and optionally migrate the old Git model."""
-    changed: list[str] = []
-    local_exclude = None
+    """Generate a clean public commit from a development source commit."""
+    dry_run = bool(dry_run)
+    allow_dirty = bool(allow_dirty)
+    for name, value in (
+        ("message", message),
+        ("source", source),
+        ("version", version),
+        ("upstream_commit", upstream_commit),
+        ("strategy", strategy),
+    ):
+        if value is not None and not isinstance(value, str):
+            return _publish_failure(
+                f"{name} must be a string.", dry_run=dry_run,
+            )
     try:
         root = project_root(path)
-        facts = detect(root)
-        previous, status = _manifest(root)
-        sections = _policy_sections(previous, status)
-        hooks: dict[str, bytes] = {}
-        hashes: dict[str, str] = {}
-        git_repo = facts.state == "GitRepo"
-        workflow_oid: str | None = None
-        publish_oid: str | None = None
-        if git_repo:
-            assert_git_root(root)
-            workflow_oid = ref_commit(root, WORKFLOW_REF)
-            publish_oid = git_ops.public_tip(root)
-            directory, hooks = plan_hooks(
+        return cast(
+            _Result,
+            git_ops.publish_clean_tree(
                 root,
-                {
-                    name: (digest, _V2_LEGACY_HOOK_HASHES[name], _M05_HOOK_HASHES[name])
-                    for name, digest in _V1_HOOK_HASHES.items()
-                },
-                upgrade=True,
+                source=source,
+                version=version,
+                upstream_commit=upstream_commit,
+                strategy=strategy,
+                dry_run=dry_run,
+                message=message,
+                allow_dirty=allow_dirty,
+            ),
+        )
+    except _ERRORS as exc:
+        return _publish_failure(str(exc), dry_run=dry_run)
+
+
+def _push_failure(
+    message: str,
+    *,
+    remote: str,
+    version: str | None,
+    dry_run: bool,
+) -> _Result:
+    """Return a push failure with the frozen result key set."""
+    return {
+        "ok": False,
+        "remote": remote,
+        "remote_branch": None,
+        "publish_branch": None,
+        "refspecs": [],
+        "version": version,
+        "dry_run": dry_run,
+        "pushed": False,
+        "output": "",
+        "error": message,
+    }
+
+
+def rtree_push(
+    path: str | Path,
+    remote: str = "origin",
+    *,
+    remote_branch: str | None = None,
+    version: str | None = None,
+    dry_run: bool = False,
+) -> _Result:
+    """Push only the publish branch and an optional version tag."""
+    dry_run = bool(dry_run)
+    if not isinstance(remote, str) or not remote:
+        return _push_failure(
+            "remote must be a non-empty string.",
+            remote=str(remote),
+            version=version,
+            dry_run=dry_run,
+        )
+    for name, value in (
+        ("remote_branch", remote_branch),
+        ("version", version),
+    ):
+        if value is not None and not isinstance(value, str):
+            return _push_failure(
+                f"{name} must be a string.",
+                remote=remote,
+                version=version,
+                dry_run=dry_run,
             )
-            hashes = {
-                name: sha256(data) for name, data in hook_templates().items()
-            }
-        if status == "present":
-            model = _git_model(previous)
-        elif workflow_oid and publish_oid:
-            model = GIT_MODEL_V2
-        else:
-            model = GIT_MODEL_V1
-        base = None
-        branch_changes: list[str] = []
-        if migrate_to_v2 and model != GIT_MODEL_V2:
-            if not git_repo:
-                raise WorkflowError("迁移至 v2 需要现有 Git 工作区。")
-            base = _migration_base(root, workflow_oid, publish_oid)
-            if workflow_oid is None:
-                branch_changes.append(f"git:branch:{WORKFLOW_BRANCH}")
-            if publish_oid is None:
-                branch_changes.append(f"git:branch:{PUBLISH_BRANCH}")
-            model = GIT_MODEL_V2
-        scratch = local_path(root, _SCRATCH_IGNORE)
-        if scratch.exists() and not scratch.is_file():
-            raise WorkflowError(f"受管资产路径不是普通文件：{_SCRATCH_IGNORE}")
-        scratch_data = None if scratch.exists() else documents()[_SCRATCH_IGNORE].read_bytes()
-        skill_source = _managed_documents().get(WORKFLOW_SKILL)
-        skill = local_path(root, WORKFLOW_SKILL)
-        if skill_source is not None and skill.exists() and not skill.is_file():
-            raise WorkflowError(f"受管资产路径不是普通文件：{WORKFLOW_SKILL}")
-        skill_data = (
-            skill_source.read_bytes()
-            if skill_source is not None and (
-                not skill.is_file() or skill.read_bytes() != skill_source.read_bytes()
-            ) else None
+    try:
+        root = project_root(path)
+        return cast(
+            _Result,
+            git_ops.safe_push(
+                root,
+                remote=remote,
+                remote_branch=remote_branch,
+                version=version,
+                dry_run=dry_run,
+            ),
         )
-        agents = local_path(root, "AGENTS.md")
-        patch: bytes | None = None
-        if upgrade_root_agents and agents.is_file():
-            original = agents.read_bytes()
-            bom = b"\xef\xbb\xbf" if original.startswith(
-                b"\xef\xbb\xbf") else b""
-            text = original.decode("utf-8-sig")
-            canonical = documents()["AGENTS.md"].read_text(encoding="utf-8")
-            next_text = _markdown.upgrade_agents(text, canonical)
-            if next_text != text:
-                patch = bom + next_text.encode("utf-8")
-        manifest = _manifest_data(
-            previous, hashes, git_model=model, policy_sections=sections,
+    except _ERRORS as exc:
+        return _push_failure(
+            str(exc), remote=remote, version=version, dry_run=dry_run,
         )
-        history_baseline = _upgrade_history_baseline(
-            root, manifest, workflow_oid, publish_oid, dry_run=dry_run,
+
+
+def rtree_close_branch(
+    path: str | Path,
+    *,
+    branch: str,
+    mode: Literal["merged", "abandoned"],
+    reason: str | None = None,
+    superseded_by: str | None = None,
+    keep_tag: bool = False,
+    dry_run: bool = False,
+    confirmed: bool = False,
+    confirm_token: str | None = None,
+) -> _Result:
+    """Close one local development branch as merged or abandoned."""
+    if not isinstance(branch, str):
+        return {
+            "ok": False,
+            "mode": mode,
+            "branch": str(branch),
+            "dry_run": bool(dry_run),
+            "executed": False,
+            "deleted": False,
+            "error": "branch must be a string.",
+        }
+    try:
+        root = project_root(path)
+        return cast(
+            _Result,
+            branch_archive.close_branch(
+                root,
+                branch=branch,
+                mode=mode,
+                reason=reason,
+                superseded_by=superseded_by,
+                keep_tag=keep_tag,
+                dry_run=dry_run,
+                confirmed=confirmed,
+                confirm_token=confirm_token,
+            ),
         )
-        data = _json_bytes(manifest)
-        destination = local_path(root, MANIFEST_PATH)
-        proposed = [*branch_changes, *(f"git:hook:{hook}" for hook in hooks)]
-        if scratch_data is not None:
-            proposed.append(_SCRATCH_IGNORE)
-        if skill_data is not None:
-            proposed.append(WORKFLOW_SKILL)
-        if patch is not None:
-            proposed.append("AGENTS.md")
-        if not destination.is_file() or destination.read_bytes() != data:
-            proposed.append(MANIFEST_PATH)
-        if git_repo:
-            local_exclude = git_ops.ensure_local_model_exclude(root, dry_run=dry_run)
-            if not local_exclude["ok"]:
-                raise WorkflowError(str(local_exclude["error"]))
-            if local_exclude["added"] or not local_exclude["present"]:
-                proposed.insert(0, git_ops.LOCAL_EXCLUDE_CHANGE)
-            if local_exclude["added"]:
-                changed.append(git_ops.LOCAL_EXCLUDE_CHANGE)
-        if not dry_run:
-            if base is not None and branch_changes:
-                if workflow_oid is None:
-                    bootstrap = git_ops.init_v2_repo(root, base_commit=base)
-                    if not bootstrap["ok"]:
-                        raise WorkflowError(str(bootstrap["error"]))
-                elif publish_oid is None:
-                    git_ops.git(root, "branch", "--no-track", PUBLISH_BRANCH, base)
-                changed.extend(branch_changes)
-            if git_repo:
-                changed.extend(f"git:hook:{name}" for name in install_hooks(
-                    directory, hooks
-                ))
-            if scratch_data is not None and write_bytes(scratch, scratch_data):
-                changed.append(_SCRATCH_IGNORE)
-            if skill_data is not None and write_bytes(skill, skill_data):
-                changed.append(WORKFLOW_SKILL)
-            if patch is not None and write_bytes(agents, patch):
-                changed.append("AGENTS.md")
-            if write_bytes(destination, data):
-                changed.append(MANIFEST_PATH)
+    except _ERRORS as exc:
+        return {
+            "ok": False,
+            "mode": mode,
+            "branch": branch,
+            "dry_run": bool(dry_run),
+            "executed": False,
+            "deleted": False,
+            "error": str(exc),
+        }
+
+
+def rtree_state_fold(
+    path: str | Path,
+    *,
+    keep_recent: int = 2,
+    dry_run: bool = False,
+) -> _Result:
+    """Fold completed STATE.md stages that are far behind the latest."""
+    dry_run = bool(dry_run)
+    try:
+        root = project_root(path)
+        state_path = local_path(root, ".rtree/STATE.md")
+        if not state_path.is_file():
+            _fail("Missing .rtree/STATE.md; run 'rtree setup' first.")
+        try:
+            text = state_path.read_text(encoding="utf-8-sig")
+        except UnicodeError as error:
+            _fail(f".rtree/STATE.md is not valid UTF-8: {error}")
+        new_text, changed, folded = _markdown.fold_state_md(
+            text, keep_recent=keep_recent,
+        )
+        written = False
+        if changed and not dry_run:
+            written = write_bytes(
+                state_path, new_text.encode("utf-8")
+            )
         return {
             "ok": True,
+            "path": str(root),
+            "file": ".rtree/STATE.md",
             "dry_run": dry_run,
-            "proposed": proposed,
             "changed": changed,
-            "manifest": manifest,
-            "local_exclude": local_exclude,
-            "history_baseline": history_baseline,
+            "written": written,
+            "folded_stages": folded,
+            "lines_before": len(text.splitlines()),
+            "lines_after": len(new_text.splitlines()),
         }
     except _ERRORS as exc:
-        return {**_failure(exc), "dry_run": dry_run, "changed": changed,
-                "local_exclude": local_exclude}
+        return {
+            "ok": False,
+            "dry_run": dry_run,
+            "error": str(exc),
+        }
 
 
-def _snapshot_v2(
-    root: Path, branch: str, message: str,
-) -> tuple[str, bool, list[str]]:
-    head = ref_commit(root, "HEAD")
-    if head is None:
-        raise WorkflowError("Git 仓库没有可作为快照基线的提交。")
-    agents = local_path(root, "AGENTS.md")
-    metadata = local_path(root, ".rtree")
-    if not agents.is_file() or not metadata.is_dir():
-        raise WorkflowError("缺少 AGENTS.md 或 .rtree/，不能创建完整快照。")
-    git_ops.git(root, "add", "--all", "--", *_METADATA_PATHS)
-    diff = git_ops.git_result(
-        root, "diff", "--cached", "--quiet", head, "--", *_METADATA_PATHS
-    )
-    if diff.returncode not in (0, 1):
-        detail = diff.stderr.decode("utf-8", errors="replace").strip()
-        raise WorkflowError(detail or f"无法检查 {branch} 的快照差异。")
-    changed = diff.returncode == 1
-    commit = head
-    if changed:
-        # Leave other staged paths out of the snapshot commit.
-        git_ops.git(
-            root, *git_ops._identity_config(root),
-            "-c", "commit.gpgsign=false", "commit", "--only", "-F", "-",
-            "--", *_METADATA_PATHS, data=message.encode("utf-8"),
-        )
-        next_head = ref_commit(root, "HEAD")
-        if next_head is None:
-            raise WorkflowError("无法读取新快照提交。")
-        commit = next_head
-    records = git_ops.git(
-        root, "ls-tree", "-r", "--name-only", "-z", commit,
-        "--", *_METADATA_PATHS,
-    )
-    files = [os.fsdecode(name) for name in records.split(b"\0") if name]
-    return commit, changed, files
-
-
-def rtree_snapshot(
-    path: str | Path, message: str = SNAPSHOT_MESSAGE
-) -> _Result:
-    """Commit workflow metadata on the appropriate development branch."""
-    try:
-        root = _git_project_root(path)
-        if not message.strip():
-            raise WorkflowError("快照提交消息不能为空。")
-        manifest, status = _manifest(root)
-        if status == "invalid":
-            raise WorkflowError(f"清单无效，请先检查或升级：{MANIFEST_PATH}")
-        is_v2 = _git_model(manifest) == GIT_MODEL_V2 or (
-            status == "missing" and ref_commit(root, PUBLISH_REF) is not None
-        )
-        if is_v2:
-            branch = current_branch(root)
-            if branch is None or not (
-                branch == WORKFLOW_BRANCH or branch.startswith(_TOPIC_PREFIXES)
-            ):
-                raise WorkflowError(
-                    f"禁止在 {branch or 'detached HEAD'} 上提交工作流快照；"
-                    "请切换到研发主线或短期工作分支。"
-                )
-            commit, changed, names = _snapshot_v2(root, branch, message)
-        else:
-            branch = WORKFLOW_BRANCH
-            commit, changed, names = snapshot_to_workflow_branch(root, message)
-        return {"ok": True, "branch": branch, "commit": commit,
-                "changed": changed, "files": names}
-    except _ERRORS as exc:
-        return _failure(exc)
+__all__ = [
+    "WorkflowError",
+    "rtree_close_branch",
+    "rtree_inspect",
+    "rtree_publish",
+    "rtree_push",
+    "rtree_setup",
+    "rtree_state_fold",
+    "rtree_validate",
+]

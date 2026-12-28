@@ -1,28 +1,38 @@
-"""Dependency-free MCP JSON-RPC server with two stdio transports."""
+"""Dependency-free 4-tool stdio MCP server for rtree-workflow v3."""
 
+from __future__ import annotations
+
+import argparse
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, BinaryIO
 
-from . import abandon_branch, archive_branch, engine, publish
+from . import engine
 from .models import TEMPLATE_VERSION
 
 _Json = dict[str, Any]
 _PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
-# Keep these checks at runtime to conserve the MCP descriptor budget.
 _NON_BLANK_ARGUMENTS = frozenset({
-    "path", "expected_fingerprint", "message", "reason", "superseded_by",
-    "confirm_token", "branch",
+    "path",
+    "branch",
+    "mode",
+    "reason",
+    "confirm_token",
+    "message",
 })
-_PATH = {
+
+_INSTRUCTIONS = (
+    "rtree-workflow is CLI-first: prefer the `rtree` shell command for setup, "
+    "push, state fold, and Skill installation. Use these 4 MCP tools when "
+    "shell access is unavailable. Always pass the target project root in `path`."
+)
+
+_PATH_PROP = {
     "type": "string",
-}
-_MODE = {
-    "type": "string",
-    "enum": ["takeover", "non_invasive"],
+    "description": "Absolute path to the target project root (required).",
 }
 
 
@@ -33,6 +43,7 @@ class Tool:
     action: Callable[..., _Json]
     description: str
     properties: dict[str, _Json]
+    example: _Json
     required: tuple[str, ...] = ("path",)
 
     def schema(self, name: str) -> _Json:
@@ -52,103 +63,172 @@ class Tool:
 _TOOLS = {
     "rtree_inspect": Tool(
         engine.rtree_inspect,
-        "只读检查项目状态和分支。",
-        {"path": _PATH},
-    ),
-    "rtree_plan": Tool(
-        engine.rtree_plan,
-        "预览初始化或接管。 / "
-        "",
-        {"path": _PATH, "mode": _MODE},
-    ),
-    "rtree_apply": Tool(
-        engine.rtree_apply,
         (
-            "应用已确认提案。"
-            ""
-            ""
-            ""
+            "Read-only project overview before any mutation. Reports state "
+            "(Empty, LocalCodeNoGit, or GitRepo), current and publish "
+            "branches, dirty file count, manifest status, Git hook status, "
+            "and unresolved root_conflicts. Never writes files or refs. Use "
+            "this first to understand an unfamiliar checkout."
         ),
-        {
-            "path": _PATH,
-            "mode": _MODE,
-            "init_git": {"type": "boolean"},
-            "confirmed": {"type": "boolean"},
-            "expected_fingerprint": {
-                "type": "string",
-            },
-        },
+        {"path": dict(_PATH_PROP)},
+        {"path": "/abs/path/to/project"},
     ),
     "rtree_validate": Tool(
         engine.rtree_validate,
-        "校验工作流规范。"
-        "",
-        {"path": _PATH, "diff": {"type": "boolean", "default": False}},
-    ),
-    "rtree_upgrade": Tool(
-        engine.rtree_upgrade,
-        "预览或刷新受管钩子和指纹。"
-        "",
-        {
-            "path": _PATH,
-            "dry_run": {"type": "boolean"},
-            "upgrade_root_agents": {"type": "boolean"},
-        },
-    ),
-    "rtree_snapshot": Tool(
-        engine.rtree_snapshot,
-        "保存兼容性元数据快照。"
-        "",
-        {
-            "path": _PATH,
-            "message": {
-                "type": "string",
-            },
-        },
+        (
+            "Read-only workflow validation gate to run after editing .rtree/ "
+            "and before committing or publishing. Checks required files, "
+            "line limits, broken Markdown links, template placeholders, "
+            "STATE/ADR status consistency, manifest schema, branch topology, "
+            "and hook integrity. Returns ok, errors, and non-blocking "
+            "warnings. Has no diff option; always read-only."
+        ),
+        {"path": dict(_PATH_PROP)},
+        {"path": "/abs/path/to/project"},
     ),
     "rtree_publish": Tool(
-        publish,
-        "纯净发布。",
+        engine.rtree_publish,
+        (
+            "Create a clean public commit from a development source commit, "
+            "excluding workflow metadata. Never pushes to any remote; push "
+            "explicitly via `rtree push` in the shell. Safety flow: always "
+            "run with dry_run=true first to review changed files, audit "
+            "violations, and pending commits. A formal run (dry_run=false) "
+            "requires a non-empty `message`. A dirty worktree blocks formal "
+            "publishing unless allow_dirty=true."
+        ),
         {
-            "path": _PATH,
-            "message": {"type": "string"},
-            "source": {"type": "string"},
-            "version": {"type": "string"},
-            "upstream_commit": {"type": "string"},
-            # The string enum already constrains the type.
-            "strategy": {"enum": ["ff_only", "allow_clean_merge"]},
-            "dry_run": {"type": "boolean"},
+            "path": dict(_PATH_PROP),
+            "message": {
+                "type": "string",
+                "description": (
+                    "Commit message: required when dry_run is false, "
+                    "optional for dry_run previews."
+                ),
+            },
+            "source": {
+                "type": "string",
+                "description": (
+                    "Source commit or branch ref; defaults to the tip of "
+                    "the rtree-workflow development branch."
+                ),
+            },
+            "version": {
+                "type": "string",
+                "description": (
+                    "Optional release version tag name (e.g. v1.2.0)."
+                ),
+            },
+            "upstream_commit": {
+                "type": "string",
+                "description": (
+                    "Optional upstream source commit SHA recorded in the "
+                    "commit trailer for traceability."
+                ),
+            },
+            "strategy": {
+                "enum": ["ff_only", "allow_clean_merge"],
+                "default": "ff_only",
+                "description": (
+                    "Merge strategy onto publish branch; prefer ff_only and "
+                    "use allow_clean_merge only if fast-forward is impossible."
+                ),
+            },
+            "allow_dirty": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Publish committed content even when the worktree has "
+                    "uncommitted changes (default false)."
+                ),
+            },
+            "dry_run": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "true = preview plan only (recommended first); false = "
+                    "write the clean commit (requires message)."
+                ),
+            },
         },
+        {"path": "/abs/path/to/project", "dry_run": True},
     ),
-    "rtree_archive_branch": Tool(
-        archive_branch,
-        "确认后归档并删除分支。"
-        "",
+    "rtree_close_branch": Tool(
+        engine.rtree_close_branch,
+        (
+            "Close one local development branch and delete its ref; never "
+            "closes protected branches or touches remotes. For mode=merged: "
+            "branch tip is in rtree-workflow; call once directly with no "
+            "merge_commit or token needed (keep_tag optionally keeps archive). "
+            "For mode=abandoned: pass a non-empty reason, call dry_run=true to "
+            "get confirm_token, then repeat with confirmed=true and that token."
+        ),
         {
-            "path": _PATH,
-            "branch": {"type": "string", "minLength": 1},
-            "merge_commit": {"type": "string", "minLength": 1},
-            "confirmed": {"type": "boolean"},
+            "path": dict(_PATH_PROP),
+            "branch": {
+                "type": "string",
+                "description": (
+                    "Short local branch name to close, e.g. feat/login."
+                ),
+            },
+            "mode": {
+                "enum": ["merged", "abandoned"],
+                "description": (
+                    "merged for already-integrated branches; abandoned for "
+                    "unmerged branches being dropped."
+                ),
+            },
+            "reason": {
+                "type": "string",
+                "description": (
+                    "Cancellation reason; required and non-empty when "
+                    "mode is abandoned."
+                ),
+            },
+            "superseded_by": {
+                "type": "string",
+                "description": (
+                    "Optional replacement branch or ref recorded when "
+                    "abandoning work in favor of another approach."
+                ),
+            },
+            "keep_tag": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "In merged mode, also create archive/<branch> tag at the "
+                    "branch tip before deleting the branch."
+                ),
+            },
+            "dry_run": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Preview the close plan without deleting anything; "
+                    "returns confirm_token for abandoned mode."
+                ),
+            },
+            "confirmed": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Set true together with confirm_token to execute an "
+                    "abandoned branch close after reviewing its preview."
+                ),
+            },
+            "confirm_token": {
+                "type": "string",
+                "description": (
+                    "Exact token returned by the dry_run abandoned preview."
+                ),
+            },
         },
-        required=("path", "branch", "merge_commit"),
-    ),
-    "rtree_abandon_branch": Tool(
-        abandon_branch,
-        "废弃归档。",
         {
-            "path": _PATH,
-            "branch": {"type": "string"},
-            "reason": {"type": "string"},
-            "confirmed": {"type": "boolean"},
-            "superseded_by": {"type": "string"},
-            "confirm_token": {"type": "string"},
+            "path": "/abs/path/to/project",
+            "branch": "feat/x",
+            "mode": "merged",
         },
-        required=("path", "branch", "reason"),
-    ),
-    "rtree_sync_check": Tool(
-        engine.rtree_sync_check,
-        "诊断工作区同步提醒。",
-        {"path": _PATH},
+        required=("path", "branch", "mode"),
     ),
 }
 
@@ -161,38 +241,74 @@ class RpcError(Exception):
         self.code = code
 
 
-def _validate_args(tool: Tool, arguments: Any) -> _Json:
+def _missing_message(tool_name: str, key: str) -> str:
+    """Build a self-explanatory -32602 missing-argument message."""
+    if key == "path":
+        return (
+            "Missing required argument 'path' (absolute path to target "
+            "project root). Example: {\"path\": \"/abs/path/to/project\"}"
+        )
+    example = json.dumps(
+        _TOOLS[tool_name].example, separators=(",", ":")
+    )
+    return f"Missing required argument '{key}'. Example: {example}"
+
+
+def _validate_args(
+    tool_name: str, tool: Tool, arguments: Any
+) -> _Json:
+    """Validate required keys and primitive argument shapes."""
     if not isinstance(arguments, dict):
-        raise RpcError(-32602, "arguments.path is required")
+        raise RpcError(-32602, _missing_message(tool_name, "path"))
+    if "path" not in arguments or arguments.get("path") is None:
+        raise RpcError(-32602, _missing_message(tool_name, "path"))
     for key in tool.required:
         if key not in arguments:
-            raise RpcError(-32602, f"arguments.{key} is required")
+            raise RpcError(-32602, _missing_message(tool_name, key))
     for key, value in arguments.items():
         spec = tool.properties.get(key)
         if spec is None:
-            raise RpcError(-32602, f"Unknown argument: {key}")
+            raise RpcError(-32602, f"Unknown argument: '{key}'")
         value_type = spec.get("type")
         if value_type == "boolean" and not isinstance(value, bool):
-            raise RpcError(-32602, f"{key} must be boolean")
+            raise RpcError(
+                -32602, f"Argument '{key}' must be a boolean."
+            )
         if value_type == "string" and not isinstance(value, str):
-            raise RpcError(-32602, f"{key} must be a string")
+            raise RpcError(
+                -32602, f"Argument '{key}' must be a string."
+            )
         if "enum" in spec and value not in spec["enum"]:
-            raise RpcError(-32602, f"Invalid option for {key}")
-        if (
-            (key in _NON_BLANK_ARGUMENTS or "minLength" in spec)
-            and not value.strip()
-        ):
-            raise RpcError(-32602, f"{key} cannot be empty")
+            options = ", ".join(repr(item) for item in spec["enum"])
+            raise RpcError(
+                -32602, f"Invalid value for '{key}'; expected {options}."
+            )
+        if key in _NON_BLANK_ARGUMENTS and not value.strip():
+            if key == "path":
+                raise RpcError(
+                    -32602, _missing_message(tool_name, "path")
+                )
+            raise RpcError(
+                -32602, f"Argument '{key}' cannot be empty or blank."
+            )
     return arguments
 
 
 def _tool_call(params: _Json) -> _Json:
+    """Dispatch a tools/call request to its engine facade."""
     name = params.get("name")
     if not isinstance(name, str) or name not in _TOOLS:
-        raise RpcError(-32602, "未知工具 / Unknown tool")
+        raise RpcError(
+            -32602,
+            "Unknown tool name. Call tools/list to inspect the 4 tools.",
+        )
     tool = _TOOLS[name]
-    arguments = _validate_args(tool, params.get("arguments", {}))
-    options = {key: value for key, value in arguments.items() if key != "path"}
+    arguments = _validate_args(
+        name, tool, params.get("arguments", {})
+    )
+    options = {
+        key: value for key, value in arguments.items() if key != "path"
+    }
     result = tool.action(arguments["path"], **options)
     return {
         "content": [{
@@ -205,6 +321,7 @@ def _tool_call(params: _Json) -> _Json:
 
 
 def _dispatch(method: str, params: _Json) -> _Json:
+    """Dispatch MCP protocol methods."""
     if method == "initialize":
         version = params.get("protocolVersion", _PROTOCOLS[0])
         if not isinstance(version, str):
@@ -212,7 +329,7 @@ def _dispatch(method: str, params: _Json) -> _Json:
         selected = version if version in _PROTOCOLS else _PROTOCOLS[0]
         return {
             "protocolVersion": selected,
-            "instructions": "存在 .rtree/ 时先同步诊断，再校验。",
+            "instructions": _INSTRUCTIONS,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {
                 "name": "rtree-workflow",
@@ -222,18 +339,27 @@ def _dispatch(method: str, params: _Json) -> _Json:
     if method in {"notifications/initialized", "ping"}:
         return {}
     if method == "tools/list":
-        return {"tools": [tool.schema(name) for name, tool in _TOOLS.items()]}
+        return {
+            "tools": [
+                tool.schema(name) for name, tool in _TOOLS.items()
+            ]
+        }
     if method == "tools/call":
         return _tool_call(params)
     raise RpcError(-32601, "Method not found")
 
 
 def _error(request_id: Any, code: int, message: str) -> _Json:
-    return {"jsonrpc": "2.0", "id": request_id,
-            "error": {"code": code, "message": message}}
+    """Build a JSON-RPC error response object."""
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "error": {"code": code, "message": message},
+    }
 
 
 def _one(request: Any) -> _Json | None:
+    """Handle one decoded JSON-RPC request or notification."""
     if not isinstance(request, dict):
         return _error(None, -32600, "Invalid Request")
     method = request.get("method")
@@ -245,14 +371,16 @@ def _one(request: Any) -> _Json | None:
     ):
         return _error(None, -32600, "Invalid Request id")
     if "id" not in request:
-        # MCP needs no server-side state after the initialized notification.
         return None
     try:
         params = request.get("params", {})
         if not isinstance(params, dict):
             raise RpcError(-32602, "params must be an object")
-        return {"jsonrpc": "2.0", "id": request_id,
-                "result": _dispatch(method, params)}
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": _dispatch(method, params),
+        }
     except RpcError as exc:
         return _error(request_id, exc.code, str(exc))
     except Exception:
@@ -260,6 +388,7 @@ def _one(request: Any) -> _Json | None:
 
 
 def _handle(payload: bytes) -> _Json | list[_Json] | None:
+    """Parse a payload and return its JSON-RPC response."""
     try:
         request = json.loads(payload.decode("utf-8"))
     except (ValueError, UnicodeError, RecursionError):
@@ -267,13 +396,17 @@ def _handle(payload: bytes) -> _Json | list[_Json] | None:
     if isinstance(request, list):
         if not request:
             return _error(None, -32600, "Invalid Request")
-        responses = [result for item in request if (
-            result := _one(item)) is not None]
+        responses = [
+            result for item in request if (
+                result := _one(item)
+            ) is not None
+        ]
         return responses or None
     return _one(request)
 
 
 def _frame(first: bytes, source: BinaryIO) -> bytes:
+    """Read one Content-Length framed payload."""
     headers: dict[bytes, bytes] = {}
     line = first
     for _ in range(32):
@@ -296,7 +429,7 @@ def _frame(first: bytes, source: BinaryIO) -> bytes:
 
 
 def serve(source: BinaryIO, sink: BinaryIO) -> None:
-    """Process MCP JSON-RPC until EOF, echoing each request's transport."""
+    """Process MCP JSON-RPC until EOF, echoing each transport."""
     for line in source:
         if not line.strip():
             continue
@@ -317,15 +450,26 @@ def serve(source: BinaryIO, sink: BinaryIO) -> None:
         ).encode("utf-8")
         if framed:
             size = len(encoded)
-            sink.write(f"Content-Length: {size}\r\n\r\n".encode("ascii"))
+            sink.write(
+                f"Content-Length: {size}\r\n\r\n".encode("ascii")
+            )
             sink.write(encoded)
         else:
             sink.write(encoded + b"\n")
         sink.flush()
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Start the local MCP server using only byte-mode stdio."""
+    parser = argparse.ArgumentParser(
+        prog="rtree-mcp",
+        description=(
+            "Run the rtree-workflow stdio MCP server "
+            "(rtree_inspect, rtree_validate, rtree_publish, "
+            "rtree_close_branch)."
+        ),
+    )
+    parser.parse_args(list(argv) if argv is not None else None)
     try:
         serve(sys.stdin.buffer, sys.stdout.buffer)
     except BrokenPipeError:

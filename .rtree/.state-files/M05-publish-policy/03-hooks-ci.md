@@ -9,7 +9,7 @@
 - 合并门禁审计完整暂存树，研发分支和短期分支保留私有元数据，对其他内容应用同一个路径匹配器。公开合并同时检查根元数据和研发合入来源。参见 [pre-merge-commit](<../../../templates/git/hooks/pre-merge-commit>)。
 - 推送门禁逐个审核公开更新的引用顶端和新增历史，检查新引用的完整可达历史。轻量及附注 Tag 都审核解引用后的提交树。私有备份仅按仓库本地配置和限定引用类型豁免。参见 [pre-push](<../../../templates/git/hooks/pre-push>)。
 - 本地门禁从 `refs/heads/rtree-workflow` 的已提交清单取策略。CI 独立入口为 `python -I -X utf8 -m rtree_workflow.policy_gate ci --repo <git-dir> --before <oid> --after <oid>`，从 `RTREE_PUBLISH_POLICY_JSON` 取受信发布策略。参见 [共享审计器](<../../../src/rtree_workflow/policy_gate.py>)。
-- GitHub Actions 样例从受信公开镜像按完整提交 SHA 固定审计器，并在裸仓库审计候选 Git 对象。组织规则集用于强制 PR 与合并队列检查。推送事件用于事后审计，Tag 规则集控制发布权限。参见 [托管配置](<../../../examples/ci/README.md>)。
+- GitHub Actions 样例从受信公开镜像按完整提交 SHA 固定审计器，并在裸仓库审计候选 Git 对象。组织规则集用于强制 PR 与合并队列检查。推送事件用于事后审计，Tag 规则集控制发布权限。参见 托管配置（`../../../examples/ci/README.md`）。
 
 ## 复验
 

@@ -1,48 +1,32 @@
 {
   "branch": "rtree-workflow",
-  "git_model": "v2",
+  "git_model": "v3",
+  "hooks_enabled": true,
   "hooks_sha256": {
-    "pre-merge-commit": "27e06ae80d777a9b71050e2a1b9dced67faaf86021ba0823c4b10576924f4385",
-    "pre-push": "094e401bbb7fa6c9c9d09b7981b73f78da0f68e3439828388e4ef8a412ced23f"
+    "pre-merge-commit": "d5d869763031cf6f12b7e8a66492754e61f52cfb87b518233a544263b4e33419",
+    "pre-push": "4a416575d67bd20b21d541bb64c1224ca7631653fe22e9584eaea7867fbaa32e"
   },
-  "managed_agents": false,
-  "migrated_rules": [],
+  "lang": "zh",
   "publish_branch": "repo-publish",
   "publish_policy": {
     "deny_paths": [
-      "docs/zh/**",
       ".codegraph/**",
       ".deja/**",
       ".dsh-orchestrator/**"
     ]
   },
-  "template_version": "2.1.0",
-  "templates_sha256": {
-    ".rtree/.decisions-files/0000-adr-template.md": "8b76942b5764869ebff3b7efcd796a888c2db226453aed4c915f8a92b4153b06",
-    ".rtree/.misc/.skill/rtree-workflow/SKILL.md": "2e509acca2514d6a2b6f9bdcce08307ec4b1a2d6dfd9908a5c7718de38973092",
-    ".rtree/.scratch/.gitignore": "60ff3e79d8e3d025d71337ade07cc29d4dcc064b0a3713e3d6c9f60cd723db5c",
-    ".rtree/.state-files/M01-foundation/01-feature-template.md": "0f839686bd6fdf91f05cee67b4334bf9b4ab90a792dc368826352ef6266a3baa",
-    ".rtree/.state-files/M01-foundation/_stage.md": "5780d77f5933ee283a4f8efa94f0b7b8d80255bf9aa9c5cfc4ccf03be0595f20",
-    ".rtree/CONTEXT.md": "fdf3c31757c1f6aa80289ba26f1986547d5ebb5a8a79667a2ecad1418f1369a7",
-    ".rtree/DECISION.md": "7d0a69be819660ead36404ec78fddc11aee6eaca4fd54f2100a100a714d52f53",
-    ".rtree/OVERVIEW.md": "380225aca6f5447f583bace352f3babcfde573edbbb9829700411d2d091e72ea",
-    ".rtree/STATE.md": "374397983520107ec2ac058fb7c2a290e5a7459f7c49e9a00e22f0165bb06450",
-    "AGENTS.md": "14a166c2a4f546ed87640884b5ec1216a8f93079b548c87e797613ac1b05d0cc",
-    "README.md": "d461732de69da0be82ed0c1dfb6e0ca4f1e34fbcf05cd51ccce3595e87e5a873"
-  },
+  "template_version": "3.0.0",
   "workspace_hygiene": {
+    "exempt_root_entries": [
+      ".deja",
+      ".dsh-orchestrator"
+    ],
     "forbidden_root_entries": [
       ".scratch",
       ".state-files",
       ".decisions-files",
       ".misc",
-      ".tmp",
-      ".dsh-isolated",
-      ".agents"
-    ],
-    "registered_root_entries": [
-      ".deja",
-      ".dsh-orchestrator"
+      ".tmp"
     ]
   }
 }

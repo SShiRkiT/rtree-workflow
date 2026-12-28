@@ -1,6 +1,6 @@
 # ADR-0004：M02 采用 Python 核心、stdio MCP 与薄 Skill
 
-**状态：** 已接受，选定方案 B；修订 [ADR-0001](<0001-git-client-zero-pollution-strategy.md>) 的工作流分支名，保留客户主线隔离原则。  
+**状态：** 已接受（Accepted），选定方案 B；由 [ADR-0013](<0013-v3-architecture-and-oss-rebuild.md>) 修订（工具面改为 CLI 优先 + 4 工具 MCP，分支拓扑沿用 ADR-0005）。\
 **回退基线：** `08bdc0c`（`main` 的空首提交，`chore: initial empty commit`）。
 
 M02 既要按项目证据生成有用的入口与文档，又要可靠执行分支隔离、冲突拒绝和可重复安装。选定 **Python 确定性核心引擎 + 本地 stdio MCP Server + 薄 Skill**：核心负责 Git、模板、路径边界与写入校验，可以脱离模型测试；MCP 只负责结构化参数和结果的传输，使不同客户端复用同一套规则；Skill 只负责组织调用、补全语义、向用户展示提案与收集确认，不自行运行 Git 或改写文件。

@@ -1,114 +1,312 @@
 # rtree-workflow
 
-**rtree-workflow** 是一套专为 AI Agent 树状编排（R-Tree Orchestration）和 Git 项目设计的确定性研发工作流引擎。它让团队用阶段、可验收的叶子任务和决策记录跨会话协作，通过双常驻分支与纯净发布树隔离工作流元数据与对外交付，并让 Agent 按需加载上下文。
+[中文文档](README.zh-CN.md) · [MIT License](LICENSE)
 
-## 核心特性
+**Keep your AI's planning, state tree, and architecture decisions on a private development branch — ship an absolutely clean source tree to `main`.**
 
-1. **v2 双常驻分支与纯净发布**：以 `rtree-workflow` 作为全量研发主线（跟踪项目本体、根 `AGENTS.md` 与 `.rtree/`），以 `repo-publish` 作为面向 B/C 端的纯净发布分支（映射远端 `main`）。通过 `rtree_publish` 免切分支从研发提交或授权热修源过滤生成纯净发布树与纯净提交历史（禁止直接合入研发历史），并成对打 `vX.Y.Z` 与 `release-base/vX.Y.Z` 保留完整追溯链。
-2. **双钩子防误推防线**：启用 `pre-merge-commit` 阻止研发历史直接合入 `repo-publish`；启用 `pre-push` 校验待推送分支、所有轻量与附注 Tag 解引用提交及引入历史，拦截向 `main`/`master`/`release*` 或对外/客户远端推送含工作流元数据的提交与时间线 Tag，并识别 `archive/*`、`release-base/*` 的来源与目标引用名及附注归档对象身份。私有白名单与既有备份目标须同时命中才放行；本地钩子不替代远端分支与 Tag 保护。
-3. **非公开资产与运行态收口**。内部调研、内部维护说明、内部 Issue 等非公开资产必须且只能放 [.rtree/.scratch/](<.rtree/.scratch/>)。正式状态和 ADR 等仍走各自规范路径。
-4. **渐进式上下文加载**：从 [AGENTS.md](<AGENTS.md>)（母库上限 85 行）进入 [STATE.md](<.rtree/STATE.md>)（90 行）或 [DECISION.md](<.rtree/DECISION.md>)（100 行），再按需查 [.state-files/](<.rtree/.state-files/>) 和 [.decisions-files/](<.rtree/.decisions-files/>)。
-
-## 标准目录结构
+`rtree-workflow` (v3, CLI-first, zero runtime dependencies beyond Python 3.10+) gives coding agents a structured `.rtree/` memory (state, context, glossary, ADRs) and gives humans deterministic Git gates that stop `.rtree/` from ever leaking to public remotes.
 
 ```text
-<Git 项目根目录>/
-├── README.md                  # 产品说明
-├── AGENTS.md                  # Agent 入口地图
-├── <项目本体原有文件和目录>      # file-repo.，平铺根目录
-└── .rtree/
-    ├── OVERVIEW.md            # 研发全景与工作流规范
-    ├── CONTEXT.md             # 领域术语
-    ├── STATE.md               # 当前状态与任务热索引
-    ├── DECISION.md            # 架构决策热索引
-    ├── .state-files/          # 阶段与任务详档
-    │   └── MNN-<阶段>/
-    │       ├── _stage.md      # 阶段说明
-    │       └── NN-<任务>.md   # 任务范围、进度与验收证据
-    ├── .decisions-files/      # 决策详档
-    │   └── NNNN-<决策>.md
-    └── .scratch/              # 调研草稿与本地临时区
-        ├── .gitignore         # 忽略 .tmp/、*.log、*.dump、*.zip、*.env
-        └── .gitkeep
+  Developer + AI coding agent                         Public remote (GitHub, etc.)
+  ┌───────────────────────────────────────────┐       ┌──────────────────────────┐
+  │ Branch: rtree-workflow (default checkout) │       │ Branch: main             │
+  │                                           │       │                          │
+  │  .rtree/  state · tasks · ADR · glossary  │       │  src/ · tests/ · docs/   │
+  │  AGENTS.md  (managed <!-- rtree-begin --> │       │  LICENSE · README.md     │
+  │            ... <!-- rtree-end --> block)  │       │  AGENTS.md (only if user │
+  │  src/ · tests/ · docs/                    │       │  text exists outside     │
+  └───────────────────┬───────────────────────┘       │  the managed block)      │
+                      │                               └────────────▲─────────────┘
+                      │ 1. rtree validate                            │
+                      │ 2. git commit                                │
+                      │ 3. rtree publish --dry-run  (review tree)    │
+                      │ 4. rtree publish -m "feat: ..."              │
+                      │    strips .rtree/ + managed block,           │
+                      │    checks dead links & policy,               │
+                      │    builds clean commit on main               │
+                      │ 5. rtree push origin  (explicit refspecs,    │
+                      └──────────────────────────────────────────────┘
+                                           never --tags)
+
+  Local safety net (installed by `rtree setup`):
+    pre-push           blocks pushes of .rtree/, managed AGENTS.md blocks, archive tags,
+                       and deny_paths to any remote NOT registered as a private backup
+    pre-merge-commit   blocks merging rtree-workflow (or staged .rtree/) into main
 ```
 
-| 文件或目录 | 作用 |
-| --- | --- |
-| [README.md](<README.md>) | 面向外部使用者的产品说明和快速入口。 |
-| [AGENTS.md](<AGENTS.md>) | 告诉 Agent 去哪里读、Git 分支与发布门禁，以及常用工程命令。母库上限 85 行。 |
-| [OVERVIEW.md](<.rtree/OVERVIEW.md>) | 面向研发的架构与最小会话闭环。 |
-| [CONTEXT.md](<.rtree/CONTEXT.md>) | 对齐团队和 Agent 的领域用语。 |
-| [STATE.md](<.rtree/STATE.md>) 与 [.state-files/](<.rtree/.state-files/>) | 先看当前状态，再按任务查范围、进度与证据。母库状态页上限 90 行。 |
-| [DECISION.md](<.rtree/DECISION.md>) 与 [.decisions-files/](<.rtree/.decisions-files/>) | 先查已定方向，再看理由、取舍与回退基线。母库决策页上限 100 行。 |
-| [.scratch/](<.rtree/.scratch/>) | 非公开资产的唯一存放位置。纯文本经敏感信息检查后可跟踪，临时输出放 `.tmp/`。 |
+## Install with your AI Agent
 
-## CLI 与 MCP 工具
+Paste the prompt below into Claude Code, Cursor, Codex, Gemini CLI, or any terminal-capable coding agent while inside your project repository:
 
-安装包后提供 `rtree-workflow` CLI 与本地 stdio MCP 服务（`python -m rtree_workflow mcp` 或 `rtree-mcp`）：
+```text
+You are setting up rtree-workflow in this repository. Follow these steps carefully:
 
-| CLI 子命令 | 对应 MCP 工具 | 职责 |
-| --- | --- | --- |
-| `inspect` | `rtree_inspect` | 只读探测目标目录三态、既有规则与双常驻分支状态。 |
-| `plan` | `rtree_plan` | 只读预览 v2 初始化或接管提案，生成指纹与迁移清单。 |
-| `apply` | `rtree_apply` | 按已确认提案创建双常驻分支、安装钩子、迁移规则并渲染骨架。 |
-| `validate` | `rtree_validate` | 只读校验工作区卫生、分支拓扑、发布策略、钩子、模板指纹和文档门禁。 |
-| `upgrade` | `rtree_upgrade` | 预览或升级受管钩子、清单与模板资产，可选迁移根入口。 |
-| `snapshot` | `rtree_snapshot` | 兼容入口：免切分支或按当前研发分支提交元数据快照（不作发布用途）。 |
-| `publish` | `rtree_publish` | 免切分支从研发主线或授权热修源生成 `repo-publish` 纯净提交与成对版本 Tag；正式发布必传语义化 `message`（CLI `--message`/`-m`），自动在正文末尾保留 `Rtree-Source` Trailer。 |
-| `archive-branch` | `rtree_archive_branch` | 经人工确认后，在合回提交打 `archive/<branch>` Tag 并原子删除已合回的本地短期分支。 |
-| `abandon-branch` | `rtree_abandon_branch` | 经预览与人工确认后，为未合入的废弃分支创建 `refs/tags/archive/abandoned/<branch>/<完整tip_oid>` 附注 Tag 并原子删除该分支。 |
-| `sync-check` | `rtree_sync_check` | 只读诊断工作区变更与 `.rtree/` 文档同步情况，不做修复。 |
-| `mcp` | — | 启动只使用标准输入输出的本地 MCP 服务。 |
+1. Install the CLI (requires Python >= 3.10 and Git):
+   - Prefer `uv tool install rtree-workflow`, otherwise `pip install rtree-workflow`
+     (use `pipx install rtree-workflow` if pip is externally managed).
+   - Verify with `rtree --help`.
+2. Install the rtree-workflow skill for your host agent:
+   - Run `rtree install-skills --target all` (or `--target claude|cursor|codex|gemini`
+     for your specific host; use `--project .` if skills should live in this repo,
+     or `--dir <skills_root>` for a custom host directory).
+   - Read the installed `rtree-workflow` SKILL.md and follow it from now on.
+3. Initialize or adopt the repo with rtree:
+   - Run `rtree setup . --lang en` (use `--lang zh` if this project's docs are Chinese).
+   - First run `rtree setup . --dry-run` if you want to preview file changes.
+   - If it exits with code 2 or reports `needs_decision: true` for existing root
+     directories (.scratch, .state-files, .decisions-files, .misc, .tmp), ASK ME
+     whether to `migrate` each one into `.rtree/<name>` or `exempt` it in place, then
+     rerun with `--migrate-root <name>` or `--exempt-root <name>` (repeat per name).
+4. Understand the codebase and fill in the workflow files (never overwrite my text):
+   - In `AGENTS.md`, only edit inside the `<!-- rtree-begin -->` ... `<!-- rtree-end -->`
+     block: read package.json / pyproject.toml / Cargo.toml / Makefile / CI configs
+     and replace the `TBD` build, test, and lint commands with verified commands.
+     Keep `AGENTS.md` <= 85 lines and keep its `Do NOT load` section.
+   - Fill `.rtree/OVERVIEW.md` (module map & boundaries) and `.rtree/CONTEXT.md`
+     (domain terms). Keep `DECISION.md` and its ADR files consistent.
+   - Record the real current work in `.rtree/STATE.md` (<= 120 lines) and matching
+     stage/leaf specs under `.rtree/.state-files/`, using ONLY explicit status
+     markers `[x]` (done), `[>]` (in progress), `[ ]` (todo), `[-]` (cancelled).
+     The status in `STATE.md` and in each detail file must match.
+5. Verify and commit:
+   - Run `rtree validate` and fix every reported error until it passes.
+   - Ensure public docs such as `README.md` do NOT contain Markdown links to `.rtree/`
+     or to the rtree-managed block of `AGENTS.md`.
+   - Make sure you are on branch `rtree-workflow`, then run `git add -A` and commit
+     the setup changes (`chore: adopt rtree-workflow`).
+   - Do NOT push anything to remotes without asking me first.
+```
 
-MCP 服务共 10 个工具：`rtree_inspect`、`rtree_plan`、`rtree_apply`、`rtree_validate`、`rtree_upgrade`、`rtree_snapshot`、`rtree_publish`、`rtree_archive_branch`、`rtree_abandon_branch`、`rtree_sync_check`。
+## 3-Minute Manual Quickstart
 
-`rtree_archive_branch(path, branch, merge_commit, confirmed=False)` 只用于已合回分支，签名与两段祖先强校验保持不变。`rtree_abandon_branch(path, branch, reason, confirmed=False, superseded_by=None, confirm_token=None)` 只用于未合入即放弃的短期分支（首版限 `feat/*`、`fix/*`、`refactor/*`），没有 `dry_run` 参数：默认调用即只读预览，正式执行必须传 `confirmed=true` 与预览返回的 `confirm_token`。
+### 1. Install
 
 ```sh
-# 已合回分支：在合回提交上打 archive/<branch>
-rtree-workflow archive-branch <path> --branch feat/login --merge-commit <合回提交> --confirmed
-
-# 未合并废弃分支：先预览，取得令牌与拟归档引用后再执行
-rtree-workflow abandon-branch <path> --branch feat/legacy --reason "方案被 ADR-0012 取代" --superseded-by ADR-0012
-rtree-workflow abandon-branch <path> --branch feat/legacy --reason "方案被 ADR-0012 取代" \
-  --superseded-by ADR-0012 --confirmed --confirm-token <预览返回的令牌>
+pip install rtree-workflow
+# or, with uv:
+uv tool install rtree-workflow
+# or, from a local source checkout:
+pip install -e .
 ```
 
-两种归档互不替代，也不得混用：
+Python >= 3.10 is required. This installs the `rtree` command (plus the compatible alias `rtree-workflow` and the MCP entry `rtree-mcp`).
 
-| 场景 | 工具 | 引用 | 目标 | 前提 |
-| --- | --- | --- | --- | --- |
-| 已合回并验收 | `rtree_archive_branch` | `refs/tags/archive/<branch>` | 合回提交 `merge_commit` | 分支尖端已包含在合回提交与研发历史中。 |
-| 未合入即放弃 | `rtree_abandon_branch` | `refs/tags/archive/abandoned/<branch>/<完整tip_oid>` | 废弃分支尖端 | 取消原因已提交到研发主线，且分支存在未合入提交。 |
+### 2. Initialize or adopt a repository
 
-废弃归档使用附注 Tag，正文记录 `kind=rtree.branch-archive`、`schema_version=1`、`status=abandoned`、分支、尖端与共同祖先 OID、研发尖端、原因、替代依据、创建时间和计划指纹。执行时先造出并校验 Tag 对象，再在单个 Git 引用事务中验证研发尖端、创建归档引用并删除预期分支；引用事务失败保留分支，不做裸 `git branch -D`。事务已提交而回读异常时，`ok=false` 表示未确认成功，不等于一定未执行：应依据回执中的 `executed`、`deleted`、`archive_oid` 核对实际引用，再用 `inspect` 确认归档与分支状态后处理。事务只保证引用更新原子，不含外部 Git 工作树切换。归档不自动推送；`archive/*`、`archive/abandoned/*` 与 `release-base/*` 不得改名发往客户，历史基线对归档拦截没有豁免。取消文档必须先提交到研发主线；恢复历史时先确认新方向并登记 ADR，再从归档尖端建立新的短期分支，不改动旧归档。
+```sh
+cd /path/to/your/project
+rtree setup .                  # English .rtree/ + AGENTS.md templates (default)
+# Chinese projects:
+rtree setup . --lang zh
+```
 
-## 快速开始
+What `rtree setup` does:
 
-1. 本地安装：`python -m pip install -e .`，或参考 [MCP 配置示例](<mcp-config.example.json>) 与 [rtree-init Skill](<skills/rtree-init/SKILL.md>) 接入客户端。安装本版本源码不会同步其他仍在运行的客户端进程；请按客户端重启 MCP 服务后再使用新工具。
-2. 对目标项目执行 `rtree-workflow inspect <path>` → `plan <path>` → `apply <path> --confirmed --expected-fingerprint <fp>` → `validate <path>`，完成 v2 双常驻分支初始化或既有仓库接管（模板见 [templates/](<templates/>)）。
-3. 日常研发在从 `rtree-workflow` 切出的短期分支推进，合回确认后用 `archive-branch` 归档；未合入即放弃的分支用 `abandon-branch` 先预览、再带令牌确认归档；对外交付使用 `publish` 生成纯净发布提交，禁止直接向客户远端执行 `git push --tags`。
+- **Creates or adopts exactly two long-lived branches:** `rtree-workflow` (development trunk holding `.rtree/` and `AGENTS.md`) and the publish branch (`main` on new repos; the existing `main` or `master` on adopted repos, recorded in `publish_branch`). It switches `HEAD` to `rtree-workflow` automatically when the working tree is clean.
+- **Never touches your existing rules or docs:** existing `.rtree/` files and `AGENTS.md` text outside `<!-- rtree-begin -->` / `<!-- rtree-end -->` are preserved. `CLAUDE.md`, `.cursorrules`, and `GEMINI.md` are left alone.
+- **Installs cross-platform local hooks** (`pre-push` and `pre-merge-commit`, POSIX `sh`, compatible with macOS, Linux, Windows Git Bash, `venv`, `pipx`, and `uv`) and records your current Python interpreter in `git config --local rtree.python`. Use `--no-hooks` to opt out (recorded in the manifest).
+- **Next step for your agent:** fill the `TBD` commands in `AGENTS.md` and flesh out `.rtree/` from your actual codebase, then run `rtree validate`.
 
-## 已接管项目升级与发布预演
+### 3. Daily development and clean release loop
 
-用同一个目标仓库绝对路径替换下列 `path`。先更新客户端连接的 rtree-workflow 服务，再处理项目。
+Run on `rtree-workflow` (or on short-lived `feat/*` / `fix/*` branches cut from it and merged back):
 
-1. 调 `rtree_validate(path)` 记录升级前问题。校验只报告问题，旧版钩子、清单或入口可能需要升级。
-2. 调 `rtree_upgrade(path, dry_run=true, upgrade_root_agents=true)`，审阅将安装或刷新的双钩子、清单与根入口变更，取得维护者确认。存量规则冲突交给维护者处理。
-3. 用 `rtree_upgrade(path, dry_run=false, upgrade_root_agents=true)` 应用预览。由这一步安装或刷新 `pre-merge-commit` 与 `pre-push`，核对返回结果。
-4. 在目标项目的 `.rtree/.manifest.json` 配置项目策略，保留其他清单字段。`template_version` 为 `2.1.0`，`git_model` 为 `v2`。`publish_policy.deny_paths` 必填，默认示例 `docs/zh/**` 可按项目替换。`allow_paths` 可省略，配置后只有命中允许列表且未被拒绝规则拦截的路径才能通过审计。用 `workspace_hygiene.forbidden_root_entries` 补充禁用根条目，并在 `workspace_hygiene.registered_root_entries` 登记项目确需的根条目。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等内置硬禁目录始终报错，未登记的运行态残留也报错。诊断、沙箱和缓存只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，任务结束时清理。
-5. 再调 `rtree_validate(path)`，通过后将核准的项目变更提交到研发来源。每次发布前调 `rtree_publish(path, dry_run=true)`（可省略 `message`），按实际发版需要传入现有的 `source`、`version` 或上游参数。核对来源提交、完整发布树路径清单、违规、文件数、增删改、父提交、拟发布 Tag 以及预演返回的 `pending_commits`，据此撰写面向公开读者的语义化 `message` 并复核非阻塞的 `message_warnings`（首行长度、Conventional Commits 格式与内部敏感词提醒）；提交正文末尾会自动追加或保留 `Rtree-Source` Trailer。审阅允许路径内的正文，路径策略无法判定任意文本是否私密。
-6. 依据当次预演取得正式发布审批后，以相同参数并传入经审批的非空 `message` 改用 `dry_run=false`。输入、来源、发布基线或提交消息变化时重新预演与审批。显式推送对外分支和经批准的版本 Tag。
+```sh
+rtree validate                       # hard checks + gentle warnings (non-blocking warnings never fail)
+git add -A && git commit -m "feat: ..."   # commit work + synced .rtree/ updates together
 
-本地钩子用于防误操作。公开远端启用分支和 Tag 保护，使用 PR 之外的可信策略和固定版本审计器，将结果设为 required checks。CI 会把实际事件引用名传入 `--ref-name`，并继续使用外置受信策略与固定审计器；推送完成后 CI 只能发现违规，真正阻止接收的是远端分支与 Tag 保护。配置示例见 `examples/ci/`。
+rtree publish --dry-run              # preview projected public tree, diff, violations, dead links
+rtree publish -m "feat: clean public release"   # build clean commit on main (appends Rtree-Source trailer)
+# optionally tag a release version during publish:
+# rtree publish -m "feat: v1.2.0 release" --version v1.2.0
 
-若 `main` 或版本 Tag 已误发，暂停推进公开引用，记录受影响的提交，由有权限的维护者决定回滚、下架或撤销凭据。删除路径或回滚只清理当前树，删除 Tag 只移除引用，历史对象和已传播副本仍可能存在。涉及历史的处置须单独批准，禁止擅自改写历史或强推。
+rtree push origin --dry-run          # preview exact refspecs
+rtree push origin                    # push only <publish_branch>:<remote_branch> (and --version tag if given)
+# with a version tag created by publish:
+# rtree push origin --version v1.2.0
+```
 
-### 旧公开历史阻塞修复发布
+Why `rtree publish` is safe by default:
 
-1. 更新 rtree-workflow 和正在运行的 MCP 服务。若项目已使用模板 `2.1.0`，但旧 `repo-publish` 历史含后来被项目策略禁止的路径，也需要再次调用 `rtree_upgrade(path, dry_run=true, upgrade_root_agents=true)`。
-2. 若预览提出 `publish_policy.history_baseline`，把返回的完整提交 OID 与已核实的旧公开尖端比对。确认后以相同参数改用 `dry_run=false`，核对受管钩子与清单，把已批准的清单提交到 `rtree-workflow`。基线固定，后续升级不得随着公开分支移动。
-3. 在研发来源中清理违例路径并提交。若校验只提示旧公开尖端待修，执行新的 `rtree_publish(path, version="vX.Y.Z", dry_run=true)`，审核树和历史门禁。批准后生成新的修复发布，再复验 `rtree_validate(path)` 和 `rtree_sync_check(path)`。公开候选树、新增公开历史及基线后已删除的违规仍受项目路径策略约束。工作流元数据禁令始终覆盖完整公开历史。
-4. 推送前更新受信 CI 的审计器版本和 PR 之外的策略 JSON，将同一固定 OID 写入 `publish_policy.history_baseline` 并核对 required checks。经批准后显式推送修复后的 `repo-publish:main` 和新版本 Tag。保留原有历史与已有 Tag。
+- Refuses to run on a dirty working tree (so uncommitted changes are never silently left out) unless you pass `--allow-dirty`.
+- Strips `.rtree/` completely and strips the `<!-- rtree-begin -->`...`<!-- rtree-end -->` block from `AGENTS.md`.
+- Blocks the release on policy violations or any public Markdown link pointing to `.rtree/`, denied paths, omitted files, or missing targets.
+- Never merges `rtree-workflow` into `main`, and `rtree push` never runs `git push --tags`.
 
-本仓库是规范母库，自身遵循 v2 双常驻分支。`rtree-workflow` 保存全量研发与工作流元数据并作为私有备份，`repo-publish` 通过纯净分支对外交付并映射远端 `main`。
+## Full CLI Reference
+
+Run `rtree --help` or `rtree <command> --help` for details. Every command accepts `--json` (global or after the subcommand) for a single machine-readable JSON document, and `rtree-workflow` works as an alias for `rtree`. `[path]` defaults to the current directory.
+
+**Exit codes:** `0` = success, `1` = failure (validation errors, policy refusal, etc.), `2` = needs decision or confirmation (`needs_decision` during setup, `needs_confirmation` for branch close).
+
+| Command | What it does | Key options |
+| --- | --- | --- |
+| `rtree inspect [path]` | Read-only check of directory/Git state, branches, manifest status (`missing`/`v2_legacy`/`v3`), hooks, and root conflicts. | `--json` |
+| `rtree setup [path]` | Initialize a new repo, adopt an existing repo, refresh hooks, or migrate a v2 repo to v3. Non-destructive and idempotent. | `--lang en\|zh`, `--dry-run`, `--no-hooks`, `--no-git`, `--publish-branch NAME`, `--converge-publish-branch`, `--migrate-root NAME`, `--exempt-root NAME` |
+| `rtree validate [path]` | Hard gates: required files, line limits (`AGENTS.md` <= 85, `STATE.md` <= 120, `DECISION.md` <= 100), broken links/placeholders, explicit `[x]`/`[>]`/`[-]`/`[ ]` state & ADR cross-checks, case-folding filename collisions, root hygiene, branch/hook integrity. Warnings: uncommitted files, code changed without `.rtree/` updates, stale focus items, foldable stages. | `--json` |
+| `rtree publish [path]` | Build a clean public commit on `publish_branch` without switching branches. | `-m, --message MSG` (required for real publish), `--version VER`, `--source REF`, `--upstream-commit REF`, `--strategy ff_only\|allow_clean_merge`, `--allow-dirty`, `--dry-run` |
+| `rtree push [path] <remote>` | Push only `refs/heads/<publish_branch>:refs/heads/<remote_branch>` and optionally the specified version tag. Never `--tags`. | `--version VER`, `--remote-branch NAME`, `--dry-run` |
+| `rtree branch close [path]` | Close a branch (`rtree-workflow`, `publish_branch`, `main`, `master` are protected). `--mode merged` verifies the branch tip is an ancestor of `rtree-workflow` and deletes it (`--keep-tag` adds `archive/<branch>`). `--mode abandoned` requires `--reason` and keeps an annotated tag at `refs/tags/archive/abandoned/<branch>/<tip_oid>` before deleting. | `--branch NAME`, `--mode merged\|abandoned`, `--reason TEXT`, `--superseded-by REF`, `--keep-tag`, `--dry-run`, `--confirmed`, `--confirm-token TOKEN` |
+| `rtree state fold [path]` | Fold runs of five consecutive completed `[x]` stages at least `keep_recent` stages behind the latest into one summary line, preserving links and never crossing unfinished/cancelled stages. | `--keep-recent N` (default 2), `--dry-run` |
+| `rtree install-skills` | Install the bundled `rtree-workflow` skill into coding agent hosts. Idempotent and SHA-256 checked. | `--target claude\|cursor\|codex\|gemini\|all` (repeatable), `--project PATH`, `--dir PATH`, `--dry-run` |
+| `rtree mcp` | Start the local stdio MCP server (same as `rtree-mcp` or `python -m rtree_workflow mcp`). | — |
+
+### Optional: 4-tool MCP server
+
+MCP is an **optional add-on**. The CLI plus the `rtree-workflow` skill is the primary interface and never needs MCP. Use MCP only for clients that prefer tool calls over shell commands.
+
+All four tools require an explicit `path` (absolute path to the target project root — never defaulted from the server process working directory):
+
+| MCP tool | Equivalent CLI | Parameters |
+| --- | --- | --- |
+| `rtree_inspect` | `rtree inspect` | `path` |
+| `rtree_validate` | `rtree validate` | `path` |
+| `rtree_publish` | `rtree publish` | `path` (required); `message`, `source`, `version`, `upstream_commit`, `strategy`, `allow_dirty`, `dry_run` (optional; `message` required when `dry_run=false`) |
+| `rtree_close_branch` | `rtree branch close` | `path`, `branch`, `mode` (`"merged"` or `"abandoned"`); `reason`, `superseded_by`, `keep_tag`, `dry_run`, `confirmed`, `confirm_token` (optional) |
+
+`setup`, `push`, `state fold`, and `install-skills` are intentionally CLI-only (MCP never auto-pushes to remotes).
+
+Client configuration — copy from [mcp-config.example.json](mcp-config.example.json):
+
+```json
+{
+  "mcpServers": {
+    "rtree-workflow": {
+      "command": "rtree-mcp"
+    }
+  }
+}
+```
+
+You can also use `"command": "rtree", "args": ["mcp"]` or `"command": "python", "args": ["-m", "rtree_workflow", "mcp"]`. Restart your client after changing MCP settings.
+
+## Configuration Guide
+
+The project manifest lives at `.rtree/.manifest.json` on the `rtree-workflow` branch. Commit manifest changes on `rtree-workflow` so hooks and `rtree publish` read the same policy.
+
+### 1. Excluding internal files from public releases: `publish_policy.deny_paths`
+
+`publish_policy.deny_paths` defaults to `[]` (nothing extra is excluded beyond `.rtree/` and the managed block). Both `rtree setup` and `rtree publish --dry-run` gently remind you about this in their `tips` output — it is a reminder, not an error.
+
+Add internal-only paths if you track drafts, internal design docs, or single-language internal notes in the development tree and do not want them in the public tree:
+
+```json
+{
+  "publish_policy": {
+    "deny_paths": [
+      "docs/internal/**",
+      "notes/drafts/**"
+    ]
+  }
+}
+```
+
+- These paths stay normal files on `rtree-workflow`, but `rtree publish` and `rtree push` reject any public commit that contains them, and `rtree publish` also blocks public Markdown links pointing to them.
+- Optional `publish_policy.allow_paths` acts as an allowlist when set. Avoid publishing secrets in `README.md` or code comments even in allowed paths — path rules filter paths, not arbitrary prose.
+
+### 2. How `AGENTS.md` is sanitized (`<!-- rtree-begin -->` / `<!-- rtree-end -->`)
+
+- On `rtree setup`, the workflow guidance block is wrapped between `<!-- rtree-begin -->` and `<!-- rtree-end -->`. Any text you write **outside** those markers is never modified and never removed by `publish`.
+- During `rtree publish`:
+  - **Block-only `AGENTS.md`** (typical for a freshly initialized project): after stripping the block only whitespace remains, so `AGENTS.md` is omitted from the public tree entirely.
+  - **Mixed `AGENTS.md`** (your repo already had public contributor guidance): the managed block is removed and the public tree keeps your cleaned `AGENTS.md`.
+- Because `AGENTS.md` may be omitted in the public tree, public documents like `README.md` should refer to workflow rules in prose or never link to `AGENTS.md` as a hard dependency. Plain repository-level contributor docs without the rtree block are allowed in history and public trees.
+
+### 3. Backing up full development history to a private remote
+
+By default, `pre-push` treats every remote as public: pushing `rtree-workflow`, feature branches containing `.rtree/`, or internal archive tags is blocked. To use a private remote (for example a private GitHub repo or team NAS) as a full backup, register it once per clone:
+
+```sh
+git config --local --add rtree.privateBackupRemote backup
+# repeat to register more remotes; value may match remote name or remote URL
+```
+
+- A push to a registered name or URL **skips content audit completely**, so you can back up `rtree-workflow`, `feat/*`, and `archive/*` tags with ordinary `git push backup rtree-workflow`.
+- Any remote **not** registered stays strictly audited. When a push is blocked, the hook prints this exact command so you can tell backup from public remotes intentionally.
+- `rtree push <remote>` always pushes only the clean `<publish_branch>` refspec (and an optional release tag), even to a private backup remote. Use `git push <backup> rtree-workflow` when you want to mirror the full development branch.
+
+### 4. Installing the skill across agent hosts
+
+The single canonical skill (`skills/rtree-workflow/SKILL.md` in source, bundled into the wheel) is distributed with `rtree install-skills` — it is never copied into your project's `.rtree/`.
+
+```sh
+# Preview without writing:
+rtree install-skills --target all --dry-run
+
+# Global (user home) install for specific hosts:
+rtree install-skills --target claude --target cursor
+
+# Install for all four built-in hosts (default when no --target/--dir is given):
+rtree install-skills --target all
+
+# Project-level install inside a specific repository:
+rtree install-skills --target codex --project /path/to/project
+
+# Custom host skills root (writes <dir>/rtree-workflow/SKILL.md):
+rtree install-skills --dir /path/to/custom/skills
+
+# Combine custom directory with built-in targets:
+rtree install-skills --target gemini --dir /path/to/custom/skills
+```
+
+| Target | Global destination | With `--project PATH` |
+| --- | --- | --- |
+| `claude` | `~/.claude/skills/rtree-workflow/SKILL.md` | `<PATH>/.claude/skills/rtree-workflow/SKILL.md` |
+| `cursor` | `~/.cursor/skills/rtree-workflow/SKILL.md` | `<PATH>/.cursor/skills/rtree-workflow/SKILL.md` |
+| `codex` (and generic agentskills-compatible hosts) | `~/.agents/skills/rtree-workflow/SKILL.md` | `<PATH>/.agents/skills/rtree-workflow/SKILL.md` |
+| `gemini` | `~/.gemini/skills/rtree-workflow/SKILL.md` | `<PATH>/.gemini/skills/rtree-workflow/SKILL.md` |
+
+Existing identical files report `unchanged`; modified copies are updated to match the bundled version.
+
+### 5. Migrating an existing v2 repository to v3
+
+Upgrade the package first (`pip install -U rtree-workflow`), then run `rtree setup .` inside the v2 repo (preferably from a clean working tree):
+
+- **Lossless and in-place:** your `.rtree/` history, specs, ADRs, custom `publish_policy` (`deny_paths`, `allow_paths`, `history_baseline`), and branch history are kept. Legacy bookkeeping fields are cleaned up and hooks are replaced with the cross-platform versions.
+- **Keeps `publish_branch`:** a v2 repo using `repo-publish` keeps `publish_branch: "repo-publish"` (and `rtree push` maps `repo-publish` to remote `main` unless `--remote-branch` is given). Pass `rtree setup . --converge-publish-branch` to converge the publish branch to `main` when `main` already exists and convergence is clean.
+- **Old default `deny_paths`:** if your old `deny_paths` is exactly the old default list, setup resets it to `[]` and tells you in `tips` (custom entries are kept verbatim).
+- **Root directory conflicts (`needs_decision`):** v3 protects only five root names — `.scratch`, `.state-files`, `.decisions-files`, `.misc`, `.tmp` — and ignores normal build/IDE directories like `node_modules`, `dist`, `.venv`, `.vscode`, `.idea`, `.claude`, `.cursor`. If your repo root already contains any of the five names, `rtree setup` writes nothing and reports `needs_decision` (exit code `2` in non-interactive or `--json` mode; interactive terminal prompts in plain TTY mode). Ask the user and resolve each one:
+
+  ```sh
+  # Move existing directory into .rtree/<name> (never overwrites collisions):
+  rtree setup . --migrate-root .tmp
+
+  # Keep it at the root and record an exemption in workspace_hygiene.exempt_root_entries:
+  rtree setup . --exempt-root .tmp
+
+  # Mix choices for different directories (repeat flags as needed):
+  rtree setup . --migrate-root .state-files --exempt-root .scratch
+  ```
+
+- **`AGENTS.md` with prior rtree content:** existing plain `AGENTS.md` files in git history are allowed; only `.rtree/` or leftover `<!-- rtree-begin -->` markers block adoption onto a public baseline.
+
+### 6. Safe flow for irreversible actions: closing an abandoned branch
+
+Merged branches are closed without a token once ancestry is verified:
+
+```sh
+rtree branch close --branch feat/login --mode merged --dry-run
+rtree branch close --branch feat/login --mode merged            # deletes branch; add --keep-tag to tag archive/feat/login
+```
+
+Closing an **unmerged** branch with `--mode abandoned` permanently deletes its branch ref (preserving commits under an annotated `refs/tags/archive/abandoned/...` tag). It always uses a three-step preview-token confirmation flow so neither a human nor an AI can delete it by accident. First commit the `[-]` cancellation record and reason into `.rtree/` on `rtree-workflow`, then:
+
+```sh
+# Step 1: read-only preview; prints unique commits, archive_ref, and confirm_token (exit code 0 with --dry-run):
+rtree branch close --branch feat/old-idea --mode abandoned --reason "Superseded by simpler cache design" --dry-run
+
+# Optional: non-dry-run without --confirmed also returns exit code 2 (needs_confirmation) and confirm_token without changing refs.
+
+# Step 2: execute with the exact token from step 1 (token binds branch, tip, rtree-workflow tip, reason, superseded-by):
+rtree branch close --branch feat/old-idea --mode abandoned --reason "Superseded by simpler cache design" --confirmed --confirm-token <TOKEN_FROM_STEP_1>
+```
+
+If `rtree-workflow` advances after the preview, the old token is rejected and the branch is kept — just run `--dry-run` again. Archive tags and branch refs are local until explicitly pushed; internal archive tags are blocked from public remotes by `pre-push` and `rtree push`.
+
+## Optional Extensions
+
+- [Optional code-intelligence integration](docs/integrations/codegraph.md) — add external code-graph MCP tooling and exclude its local index directory from public releases. Not installed or required by default.
+
+## License
+
+Released under the [MIT License](LICENSE).

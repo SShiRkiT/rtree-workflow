@@ -7,7 +7,7 @@
 - 确立项目本体平铺、单根目录入口和 [.rtree/](<../../>) 集中收口；分开客户说明与研发概览。
 - 目标项目只在独立 `workflow` 分支跟踪工作流元数据，启用 `pre-merge-commit` 与 `pre-push` 硬拦截，并核查客户远端保护。
 - 母库将入口与示范仓库元数据纳入展示；应用到客户仓库时不得照搬母库跟踪策略。
-- 本阶段将上述接口交给 [templates/](<../../../templates/>)；初始化 CLI 单列后续阶段。目标项目的 [Agent 入口模板](<../../../templates/root/AGENTS.md.tpl>) 保留上下文路由、Git 隔离规则、工程命令和会话收尾门禁，R-Tree 核心协作规则由 DSH Agent 预设统一承载。
+- 本阶段将上述接口交给 [templates/](<../../../templates/>)；初始化 CLI 单列后续阶段。目标项目的 Agent 入口模板（`../../../templates/root/AGENTS.md.tpl`） 保留上下文路由、Git 隔离规则、工程命令和会话收尾门禁，R-Tree 核心协作规则由 DSH Agent 预设统一承载。
 
 ## 交付与核验
 

@@ -6,7 +6,7 @@
 
 - 基线：`a42ab4ddd7d5f2cf08a3d6f4996e82b2e8c48172..abd1b5625be21c790d3f513dfcf7dce4e736777b`。
 - 根目标：按既定算法修复状态说明误判与功能模板取消元数据漏读。
-- 写入范围：[engine.py](<../../../src/rtree_workflow/engine.py>)、[test_cumulative_sync.py](<../../../tests/test_cumulative_sync.py>) 与本文。
+- 写入范围：[engine.py](<../../../src/rtree_workflow/engine.py>)、test_cumulative_sync.py（`../../../tests/test_cumulative_sync.py`） 与本文。
 - 总索引由合回验收节点负责同步；本叶不调整模板、旧测试、ADR 或指纹清单。
 
 ## 任务树与验收条件
@@ -21,7 +21,7 @@
 
 - 启动同步诊断通过：工作区干净，无需同步提醒。
 - 新增测试及本文在基线中尚不存在，按授权创建。
-- 原请求的 `tests/test_sync_checks.py` 不存在；通过文件检索确认既有同步测试为 [test_m04_sync_and_validate.py](<../../../tests/test_m04_sync_and_validate.py>)，以其执行定向验收。
+- 原请求的 `tests/test_sync_checks.py` 不存在；通过文件检索确认既有同步测试为 test_m04_sync_and_validate.py（`../../../tests/test_m04_sync_and_validate.py`），以其执行定向验收。
 - 已实施：开头状态标记决定状态，取消文本仅匹配前缀；显式状态与取消字段兼容单个 `-`、`*`、`+` 项目符号，保留原无项目符号和状态表格。
 - 新增 48 项真实 Markdown / 公开接口回归，覆盖标记说明、取消前缀、英文词边界、正文和示例、真实功能模板、缺字段及分支冲突级别。
 - 首轮定向测试：32 通过、48 失败，退出码 1；43 项新增断言漏计非 Git 夹具固定提示 `非 Git 仓库，跳过双钩子校验。`，已补显式预期；5 项既有接口测试在 Git 子进程启动时出现 `OSError: [WinError 6] The handle is invalid`，重跑改用有效 stdin 并关闭全局捕获。

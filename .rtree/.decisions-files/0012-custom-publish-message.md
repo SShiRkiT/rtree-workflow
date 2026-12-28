@@ -1,6 +1,6 @@
 # ADR-0012：自定义纯净发布提交消息与预演变更线索
 
-**状态：** 已接受（Accepted）
+**状态：** 已接受（Accepted）；由 [ADR-0013](<0013-v3-architecture-and-oss-rebuild.md>) 修订。\
 **日期：** 2026-12-25
 **决策者：** rtree-workflow 维护者
 **回退基线：** 1f5105007a2c5bf88f43b9facef731c1191da0ce

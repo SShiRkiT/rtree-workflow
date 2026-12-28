@@ -54,10 +54,10 @@ PYTHONUTF8=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1 \
 | 累计复核文件 | 本轮实际通过 | skipped |
 | --- | ---: | ---: |
 | test_cumulative_archive | 24 | 0 |
-| [test_cumulative_assets](<../../../tests/test_cumulative_assets.py>) | 2 | 0 |
+| test_cumulative_assets（`../../../tests/test_cumulative_assets.py`） | 2 | 0 |
 | test_cumulative_ci | 5 | 0 |
 | test_cumulative_publish | 12 | 0 |
-| [test_cumulative_sync](<../../../tests/test_cumulative_sync.py>) | 48 | 0 |
+| test_cumulative_sync（`../../../tests/test_cumulative_sync.py`） | 48 | 0 |
 | **合计** | **91** | **0** |
 
 旧 M07 三个延迟导入用例逐项在 JUnit 确认通过，没有因模块缺失 skip：
@@ -66,7 +66,7 @@ PYTHONUTF8=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1 \
 - test_preview_token_gate_and_confirmed_execution。
 - test_apply_mcp_and_upgrade_cli_report_local_exclude。
 
-唯一平台 skip 是 [test_scan_root_does_not_follow_symlinked_directory](<../../../tests/test_m05_policy.py#L234>)，完整理由为 `当前平台无法创建目录符号链接`；日志精确记录 `SKIPPED [1] tests\test_m05_policy.py:234: 当前平台无法创建目录符号链接`。因此不声称该目录 symlink 场景已实际通过，也不声称全平台通过。
+唯一平台 skip 是 test_scan_root_does_not_follow_symlinked_directory（`../../../tests/test_m05_policy.py#L234`），完整理由为 `当前平台无法创建目录符号链接`；日志精确记录 `SKIPPED [1] tests\test_m05_policy.py:234: 当前平台无法创建目录符号链接`。因此不声称该目录 symlink 场景已实际通过，也不声称全平台通过。
 
 ## 离线构建、真实安装与来源
 
@@ -144,7 +144,7 @@ UTF-8 估算：len(compact_json.encode("utf-8")) // 3
 
 ## 源码最终只读门禁与阻塞
 
-`git diff --check` exit `0`；固定 HEAD 与两个祖先检查通过，可见 Git 状态仅本文。三份 [源码 Skill](<../../../skills/rtree-workflow/SKILL.md>)、[模板 Skill](<../../../templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md>)、[母库 Skill](<../../.misc/.skill/rtree-workflow/SKILL.md>) 字节完全相同，SHA256 `0778309040e16217b3b4b4d20b84f71d03f47f1eb3f5e6175b3b1a3b77c00f86`。[README 预览/确认示例](<../../../README.md#L72>) 与 [rtree-init 预览/确认示例](<../../../skills/rtree-init/SKILL.md#L82>) 两对的 branch/reason/superseded_by 一致；可选值省略/填写规则一致，确认与 token 是正式执行的新增参数。
+`git diff --check` exit `0`；固定 HEAD 与两个祖先检查通过，可见 Git 状态仅本文。三份 [源码 Skill](<../../../skills/rtree-workflow/SKILL.md>)、模板 Skill（`../../../templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md`）、母库 Skill（`../../.misc/.skill/rtree-workflow/SKILL.md`） 字节完全相同，SHA256 `0778309040e16217b3b4b4d20b84f71d03f47f1eb3f5e6175b3b1a3b77c00f86`。[README 预览/确认示例](<../../../README.md#L72>) 与 rtree-init 预览/确认示例（`../../../skills/rtree-init/SKILL.md#L82`） 两对的 branch/reason/superseded_by 一致；可选值省略/填写规则一致，确认与 token 是正式执行的新增参数。
 
 源码模式命令先 sync-check、后 validate，使用 Python 3.14、`PYTHONPATH=src` 与禁写字节码：
 

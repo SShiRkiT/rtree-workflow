@@ -1,6 +1,6 @@
 # ADR-0009 · 未合并废弃分支归档
 
-**状态** Accepted，已落地并通过工程终验。\
+**状态：** 已接受（Accepted），已落地并通过工程终验；由 [ADR-0013](<0013-v3-architecture-and-oss-rebuild.md>) 修订。\
 **回退基线** `b04b02b573f9a17bee3e09b9df96b36363b81119`（已验收的 M06）。\
 **关联阶段** [M07](<../.state-files/M07-abandoned-branch/_stage.md>) · [工程终验及证据](<../.state-files/M07-abandoned-branch/05-verification.md>)。
 

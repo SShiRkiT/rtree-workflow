@@ -1,6 +1,6 @@
 # ADR-0005：v2 Git 分支与纯净发布架构
 
-**状态：** 已接受（Accepted）。核心方向已拍板，待审阅微调后启动 v2 代码与模板改造；本 ADR 不代表机制已上线。\
+**状态：** 已采纳 / 已落地（Accepted & Implemented）；由 [ADR-0013](<0013-v3-architecture-and-oss-rebuild.md>) 修订。\
 **回退基线：** `2cd6f6bd`（母库 `full-main` HEAD，完整哈希 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`）。\
 **演进说明：** v2 落地前，[ADR-0001](<0001-git-client-zero-pollution-strategy.md>)（分支名由 [ADR-0004](<0004-m02-mcp-hybrid-architecture.md>) 修订）仍是现行基线。v2 落地验收后，将 ADR-0001 标记为 `Superseded`，在 ADR-0004 中注明被取代的分支拓扑与快照规则；Python 核心、stdio MCP 与薄 Skill 的架构不变。
 
@@ -46,7 +46,7 @@ v1 以纯净的产品 `main` 为主线，用 `.git/info/exclude` 隐藏工作流
 
 - [engine.py](<../../src/rtree_workflow/engine.py>)、[git_ops.py](<../../src/rtree_workflow/git_ops.py>)：改造初始化与接管拓扑，实现 `rtree_publish`、验收合并后的分支归档转 Tag，纳入 `.scratch/.gitignore`；v2 不再把独立快照当作日常研发留痕路径。
 - [pre-push 模板](<../../templates/git/hooks/pre-push>)、[pre-merge-commit 模板](<../../templates/git/hooks/pre-merge-commit>)：前者校验远端、分支和 Tag；后者保留客户主线隔离，阻止研发历史直接合入 `repo-publish`。适配 `rtree_validate`，校验分支拓扑、发布树与历史隔离、Tag 和钩子规则。
-- [mcp_server.py](<../../src/rtree_workflow/mcp_server.py>)：暴露 `rtree_publish`；同步更新 [AGENTS.md 模板](<../../templates/root/AGENTS.md.tpl>) 与 [rtree-init Skill](<../../skills/rtree-init/SKILL.md>) 中的初始化、接管、归档及发版用法。
+- [mcp_server.py](<../../src/rtree_workflow/mcp_server.py>)：暴露 `rtree_publish`；同步更新 AGENTS.md 模板（`../../templates/root/AGENTS.md.tpl`） 与 rtree-init Skill（`../../skills/rtree-init/SKILL.md`） 中的初始化、接管、归档及发版用法。
 
 若验证发现发布夹带元数据或研发祖先、接管丢失共同祖先，或热修与 Tag 无法追溯，停止扩大使用，以 `2cd6f6bd` 在隔离分支复验 v1；保留客户历史和原始证据，不重置或改写共享分支。规范母库公开跟踪示范文件的现行例外不外推到客户项目。
 

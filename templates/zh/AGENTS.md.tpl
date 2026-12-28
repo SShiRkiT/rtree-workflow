@@ -1,0 +1,52 @@
+<!-- rtree-begin -->
+# {{PROJECT_NAME}} · AI Agent 入口
+
+本文件是目标仓库中 AI Coding Agent 的受管入口；面向客户的产品说明见 `README.md`。
+
+主代理推进任务前必须主动加载 `rtree-workflow` Skill（未安装时运行 `rtree install-skills`），并遵循其持续同步与收尾核验门禁。
+
+## 1. 渐进式上下文路由
+
+任务启动、恢复或切换前先读当前进度，其余按任务需要逐层打开；每次从 [.rtree/STATE.md](.rtree/STATE.md) 进入。
+
+| 何时读取 | 入口 |
+| --- | --- |
+| 任务启动、恢复或切换前 | [.rtree/STATE.md](.rtree/STATE.md) |
+| 同任务续接或跨会话交接 | 按 `rtree-workflow` Skill 判断最小补读范围；无法定位任务时从 [STATE.md](.rtree/STATE.md) 恢复。 |
+| 首次接手或任务跨模块 | [.rtree/OVERVIEW.md](.rtree/OVERVIEW.md) |
+| 术语或实体边界有歧义 | [.rtree/CONTEXT.md](.rtree/CONTEXT.md) |
+| 方向或边界取舍前 | [.rtree/DECISION.md](.rtree/DECISION.md) 与相关 ADR |
+| 阶段任务树与功能详档 | 按需读 [.rtree/.state-files/](.rtree/.state-files/) |
+| 选型和决策动机 | 按需读 [.rtree/.decisions-files/](.rtree/.decisions-files/) |
+| 内部调研、内部维护说明、内部 Issue 等非公开资产 | 只放 [.rtree/.scratch/](.rtree/.scratch/)；正式状态和 ADR 仍走各自规范路径。 |
+
+### Do NOT load
+
+- 默认不要加载 `.rtree/.state-files/` 全部历史，只打开当前阶段与正在处理的功能详档。
+- 不要加载 `.rtree/.decisions-files/` 中无关的 ADR，只读当前任务引用或方向变更需要的决策。
+- 除非任务明确涉及，不要加载 `.rtree/.scratch/` 草稿与日志。
+- 除追溯历史外，不要加载 `STATE.md` / `DECISION.md` 中已折叠的旧阶段和归档决策。
+
+## 2. Git 分支与纯净发布
+
+- `rtree-workflow` 为全量研发主线，跟踪项目本体、本 `AGENTS.md` 与 `.rtree/`。纯净发布分支（新仓默认 `main`，接管仓复用原 `main`/`master` 并记入 `publish_branch`）只含公开产品树并映射公开远端。
+- `feat/*`、`fix/*`、`refactor/*` 从 `rtree-workflow` 切出；并行期只更新各自的 `.rtree/.state-files/` 详档，由合回验收入口同步总索引。分支收尾统一使用 `rtree branch close`（`--mode merged` 或 `--mode abandoned`）。
+- 严禁将 `rtree-workflow` 合入发布分支或对外 `main`。用 `rtree publish` 发布（先运行 `rtree publish --dry-run` 预演），用 `rtree push <remote>` 推送；永远不要执行 `git push --tags`。
+- 保持本地 `pre-push`、`pre-merge-commit` 钩子启用；钩子用于防误操作，真正的边界仍由远端分支与 Tag 保护承担。
+- 运行态缓存只放 `.rtree/.scratch/.tmp/` 或仓库外。仅保护 `.rtree/` 下的隐藏目录；不要在根目录创建 `.scratch/`、`.state-files/`、`.decisions-files/`、`.misc/` 或 `.tmp/`。
+
+## 3. 常用工程命令
+
+读完项目构建文件后，把下列 `TBD` 替换为经证实的命令，禁止凭猜测填写。
+
+| 用途 | 命令 |
+| --- | --- |
+| 构建 | `TBD` |
+| 测试 | `TBD` |
+| 代码检查 | `TBD` |
+| 工作流校验 | `rtree validate` |
+
+## 4. 持续同步与提交门禁（Definition of Done）
+
+遵循 `rtree-workflow` Skill：事件发生即更新 `.rtree/`，提交前运行 `rtree validate`，`STATE.md` 保持在 120 行以内（`rtree state fold` 可归并超期已完成阶段）。功能取消时先提交 `[-]` 状态与取消原因；`rtree branch close --mode abandoned` 必须经过 `--dry-run` 预览与 `confirm_token` 确认。
+<!-- rtree-end -->

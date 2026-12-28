@@ -14,7 +14,7 @@
 
 ## 写入边界
 
-仅修改 [CI 样例](<../../../examples/ci/github-public-policy.yml>)、[CI 说明](<../../../examples/ci/README.md>)、现有归档门禁测试 中 `test_ci_example_audits_raw_tag_and_passes_event_ref` 的旧实现细节断言、全新 实际脚本回归 及本详档。不修改引擎、策略算法或实际远端配置。
+仅修改 CI 样例（`../../../examples/ci/github-public-policy.yml`）、CI 说明（`../../../examples/ci/README.md`）、现有归档门禁测试 中 `test_ci_example_audits_raw_tag_and_passes_event_ref` 的旧实现细节断言、全新 实际脚本回归 及本详档。不修改引擎、策略算法或实际远端配置。
 
 ## 验收证据
 

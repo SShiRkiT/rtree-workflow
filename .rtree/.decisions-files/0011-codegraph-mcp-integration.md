@@ -1,6 +1,6 @@
 # ADR-0011：CodeGraph MCP 标准接入
 
-**状态：** 已接受（Accepted）
+**状态：** Superseded by [ADR-0013](<0013-v3-architecture-and-oss-rebuild.md>)\
 **日期：** 2026-12-24
 **决策者：** rtree-workflow 维护者
 **回退基线：** 409ab86b02d063623706d67538e0b7ee0d9a64dc

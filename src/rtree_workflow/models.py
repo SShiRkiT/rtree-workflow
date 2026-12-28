@@ -1,27 +1,23 @@
-"""Constants and typed structures for the R-Tree core."""
+"""Constants and typed data structures for the v3 R-Tree core."""
 
+from copy import deepcopy
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Literal, TypedDict, cast
 
+TEMPLATE_VERSION = "3.0.0"
+GIT_MODEL_V3 = "v3"
+DEFAULT_PUBLISH_BRANCH = "main"
 WORKFLOW_BRANCH = "rtree-workflow"
 WORKFLOW_REF = f"refs/heads/{WORKFLOW_BRANCH}"
-PUBLISH_BRANCH = "repo-publish"
-PUBLISH_REF = f"refs/heads/{PUBLISH_BRANCH}"
-GIT_MODEL_V1 = "v1"
-GIT_MODEL_V2 = "v2"
-TEMPLATE_VERSION = "2.1.0"
-ARCHIVE_TAG_PREFIX = "archive/"
-RELEASE_BASE_TAG_PREFIX = "release-base/"
 PRIVATE_BACKUP_REMOTE_CONFIG = "rtree.privateBackupRemote"
+PYTHON_CONFIG_KEY = "rtree.python"
 RTREE_SOURCE_TRAILER = "Rtree-Source"
+ARCHIVE_TAG_PREFIX = "archive/"
 MANIFEST_PATH = ".rtree/.manifest.json"
-SKILL_DIR = ".rtree/.misc/.skill"
-WORKFLOW_SKILL = f"{SKILL_DIR}/rtree-workflow/SKILL.md"
 HOOK_NAMES = ("pre-merge-commit", "pre-push")
 LINE_LIMITS = {
     "AGENTS.md": 85,
-    ".rtree/STATE.md": 90,
+    ".rtree/STATE.md": 120,
     ".rtree/DECISION.md": 100,
 }
 REQUIRED_FILES = (
@@ -31,129 +27,150 @@ REQUIRED_FILES = (
     ".rtree/STATE.md",
     ".rtree/DECISION.md",
 )
-RULE_FILES = (
-    "AGENTS.md",
-    "CLAUDE.md",
-    ".cursorrules",
-    ".github/copilot-instructions.md",
-    "GEMINI.md",
+RTREE_BLOCK_BEGIN = "<!-- rtree-begin -->"
+RTREE_BLOCK_END = "<!-- rtree-end -->"
+_DEFAULT_FORBIDDEN_ROOT_ENTRIES = (
+    ".scratch",
+    ".state-files",
+    ".decisions-files",
+    ".misc",
+    ".tmp",
 )
 ProjectState = Literal["Empty", "LocalCodeNoGit", "GitRepo"]
-Mode = Literal["takeover", "non_invasive"]
-CommandKey = Literal["build", "test", "lint"]
-CommandMap = dict[CommandKey, str | None]
-COMMAND_PLACEHOLDERS: dict[CommandKey, str] = {
-    "build": "BUILD_CMD",
-    "test": "TEST_CMD",
-    "lint": "LINT_CMD",
-}
 
 
-class RuleFile(TypedDict):
-    """One discovered AI rule and its current index state."""
-
-    path: str
-    tracked: bool
-    status: Literal["tracked", "untracked"]
-    sha256: str
-
-
-class Migration(TypedDict):
-    """Byte-preserving archive of an existing AI rule."""
-
-    source: str
-    destination: str
-    tracked: bool
-    sha256: str
-
-
-class _ManifestGitFields(TypedDict, total=False):
-    git_model: str
-    publish_branch: str | None
-
-
-class PublishPolicyData(TypedDict, total=False):
-    """Serialized publication fields, allowing legacy manifests without policy."""
-
+class _PublishPolicyRequired(TypedDict):
     deny_paths: list[str]
+
+
+class PublishPolicyData(_PublishPolicyRequired, total=False):
+    """Serialized publish policy fields; only deny_paths is required."""
+
     allow_paths: list[str]
     history_baseline: str
 
 
-class ManifestData(_ManifestGitFields):
-    """Serialized manifest fields, including legacy dictionaries."""
+class WorkspaceHygieneData(TypedDict):
+    """Serialized root-entry protection settings."""
+
+    forbidden_root_entries: list[str]
+    exempt_root_entries: list[str]
+
+
+class ManifestData(TypedDict):
+    """Serialized v3 manifest fields."""
 
     template_version: str
+    git_model: str
     branch: str
+    publish_branch: str
+    lang: Literal["en", "zh"]
+    hooks_enabled: bool
     hooks_sha256: dict[str, str]
-    migrated_rules: list[Migration]
-    managed_agents: bool
-    templates_sha256: dict[str, str]
     publish_policy: PublishPolicyData
-    workspace_hygiene: dict[str, object]
+    workspace_hygiene: WorkspaceHygieneData
 
 
 @dataclass
 class Manifest:
-    """Installed version and fingerprints; no timestamps or absolute paths."""
+    """Installed v3 version, branch, and policy metadata."""
 
-    template_version: str
-    branch: str
-    hooks_sha256: dict[str, str]
-    migrated_rules: list[Migration]
-    managed_agents: bool
-    templates_sha256: dict[str, str]
-    git_model: str = GIT_MODEL_V2
-    publish_branch: str = PUBLISH_BRANCH
-    publish_policy: PublishPolicyData = field(default_factory=dict)
-    workspace_hygiene: dict[str, object] = field(default_factory=dict)
+    template_version: str = TEMPLATE_VERSION
+    git_model: str = GIT_MODEL_V3
+    branch: str = WORKFLOW_BRANCH
+    publish_branch: str = DEFAULT_PUBLISH_BRANCH
+    lang: Literal["en", "zh"] = "en"
+    hooks_enabled: bool = True
+    hooks_sha256: dict[str, str] = field(default_factory=dict)
+    publish_policy: PublishPolicyData = field(
+        default_factory=lambda: {"deny_paths": []}
+    )
+    workspace_hygiene: WorkspaceHygieneData = field(
+        default_factory=lambda: {
+            "forbidden_root_entries": list(_DEFAULT_FORBIDDEN_ROOT_ENTRIES),
+            "exempt_root_entries": [],
+        }
+    )
 
     def to_dict(self) -> ManifestData:
-        """Return a JSON-ready manifest with an explicit Git model."""
+        """Return a JSON-ready manifest without sharing mutable values."""
         return {
             "template_version": self.template_version,
-            "branch": self.branch,
-            "hooks_sha256": self.hooks_sha256.copy(),
-            "migrated_rules": [item.copy() for item in self.migrated_rules],
-            "managed_agents": self.managed_agents,
-            "templates_sha256": self.templates_sha256.copy(),
             "git_model": self.git_model,
+            "branch": self.branch,
             "publish_branch": self.publish_branch,
-            "publish_policy": self.publish_policy.copy(),
-            "workspace_hygiene": self.workspace_hygiene.copy(),
+            "lang": self.lang,
+            "hooks_enabled": self.hooks_enabled,
+            "hooks_sha256": self.hooks_sha256.copy(),
+            "publish_policy": cast(
+                PublishPolicyData, deepcopy(self.publish_policy)
+            ),
+            "workspace_hygiene": cast(
+                WorkspaceHygieneData, deepcopy(self.workspace_hygiene)
+            ),
         }
 
     @classmethod
     def from_dict(cls, data: ManifestData) -> "Manifest":
-        """Read both v2 and pre-Git-model v1 manifests."""
-        template_version = data["template_version"]
-        default_model = GIT_MODEL_V1 if template_version == "1.0.0" else GIT_MODEL_V2
-        git_model = data.get("git_model", default_model)
-        default_publish = "" if git_model == GIT_MODEL_V1 else PUBLISH_BRANCH
-        return cls(
-            template_version=template_version,
-            branch=data["branch"],
-            hooks_sha256=data["hooks_sha256"].copy(),
-            migrated_rules=[item.copy() for item in data["migrated_rules"]],
-            managed_agents=data["managed_agents"],
-            templates_sha256=data["templates_sha256"].copy(),
-            git_model=git_model,
-            publish_branch=data.get("publish_branch", default_publish) or "",
-            publish_policy=cast(PublishPolicyData, dict(data.get("publish_policy", {}))),
-            workspace_hygiene=dict(data.get("workspace_hygiene", {})),
+        """Create a manifest from v3 data, filling missing optional fields."""
+        raw = dict(data)
+        lang = raw.get("lang", "en")
+        if lang not in ("en", "zh"):
+            lang = "en"
+        publish_policy = raw.get("publish_policy")
+        workspace_hygiene = raw.get("workspace_hygiene")
+        policy_value: PublishPolicyData = (
+            cast(PublishPolicyData, deepcopy(publish_policy))
+            if isinstance(publish_policy, dict)
+            else {"deny_paths": []}
         )
-
-
-@dataclass(frozen=True)
-class ProjectFacts:
-    """Deterministically detected top-level project facts."""
-
-    root: Path
-    state: ProjectState
-    project_name: str
-    commands: CommandMap
-    rules: list[RuleFile]
+        hygiene_value: WorkspaceHygieneData = (
+            cast(WorkspaceHygieneData, deepcopy(workspace_hygiene))
+            if isinstance(workspace_hygiene, dict)
+            else {
+                "forbidden_root_entries": list(
+                    _DEFAULT_FORBIDDEN_ROOT_ENTRIES
+                ),
+                "exempt_root_entries": [],
+            }
+        )
+        return cls(
+            template_version=raw.get("template_version", TEMPLATE_VERSION),
+            git_model=raw.get("git_model", GIT_MODEL_V3),
+            branch=raw.get("branch", WORKFLOW_BRANCH),
+            publish_branch=raw.get("publish_branch", DEFAULT_PUBLISH_BRANCH),
+            lang=cast(Literal["en", "zh"], lang),
+            hooks_enabled=bool(raw.get("hooks_enabled", True)),
+            hooks_sha256=dict(raw.get("hooks_sha256", {})),
+            publish_policy=policy_value,
+            workspace_hygiene=hygiene_value,
+        )
 
 
 class WorkflowError(RuntimeError):
     """An unsafe or failed operation with a user-facing explanation."""
+
+
+__all__ = [
+    "ARCHIVE_TAG_PREFIX",
+    "DEFAULT_PUBLISH_BRANCH",
+    "GIT_MODEL_V3",
+    "HOOK_NAMES",
+    "LINE_LIMITS",
+    "MANIFEST_PATH",
+    "Manifest",
+    "ManifestData",
+    "PRIVATE_BACKUP_REMOTE_CONFIG",
+    "PYTHON_CONFIG_KEY",
+    "ProjectState",
+    "PublishPolicyData",
+    "REQUIRED_FILES",
+    "RTREE_BLOCK_BEGIN",
+    "RTREE_BLOCK_END",
+    "RTREE_SOURCE_TRAILER",
+    "TEMPLATE_VERSION",
+    "WORKFLOW_BRANCH",
+    "WORKFLOW_REF",
+    "WorkspaceHygieneData",
+    "WorkflowError",
+]

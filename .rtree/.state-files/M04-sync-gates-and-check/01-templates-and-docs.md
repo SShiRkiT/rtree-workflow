@@ -6,11 +6,11 @@
 
 ## 实际改动
 
-- 新增母库 [skills/rtree-workflow/SKILL.md](<../../../skills/rtree-workflow/SKILL.md>)，并新增目标项目模板本地兜底 [templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md](<../../../templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md>)；两份内容保持一致，覆盖读时机、四类文档事件驱动写入矩阵、主从职责和收尾核验。
-- 精简母库 [AGENTS.md](<../../../AGENTS.md>) 与 [templates/root/AGENTS.md.tpl](<../../../templates/root/AGENTS.md.tpl>)，移除“新会话”措辞，顶部强制指向 `skill` 工具和本地 Skill；底部仅保留持续同步与提交门禁指向。
-- [skills/rtree-init/SKILL.md](<../../../skills/rtree-init/SKILL.md>) 明确聚焦初始化、接管、校验、升级、发布和归档，日常规范交由 `rtree-workflow` Skill。
+- 新增母库 [skills/rtree-workflow/SKILL.md](<../../../skills/rtree-workflow/SKILL.md>)，并新增目标项目模板本地兜底 templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md（`../../../templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md`）；两份内容保持一致，覆盖读时机、四类文档事件驱动写入矩阵、主从职责和收尾核验。
+- 精简母库 [AGENTS.md](<../../../AGENTS.md>) 与 templates/root/AGENTS.md.tpl（`../../../templates/root/AGENTS.md.tpl`），移除“新会话”措辞，顶部强制指向 `skill` 工具和本地 Skill；底部仅保留持续同步与提交门禁指向。
+- skills/rtree-init/SKILL.md（`../../../skills/rtree-init/SKILL.md`） 明确聚焦初始化、接管、校验、升级、发布和归档，日常规范交由 `rtree-workflow` Skill。
 - [src/rtree_workflow/_markdown.py](<../../../src/rtree_workflow/_markdown.py>) 将受管标题更新为“持续同步与提交门禁（Definition of Done）”，兼容旧“会话收尾同步门禁”标题、旧同步正文和“新会话”路由文案，升级时保留自定义章节。
-- 更新 [.rtree/OVERVIEW.md](<../../OVERVIEW.md>) 与 [templates/.rtree/OVERVIEW.md.tpl](<../../../templates/.rtree/OVERVIEW.md.tpl>)，补齐四类文档读写触发、主从分工和同步诊断入口，清理母库 v1 `workflow` 与 M02 未开发残留。
+- 更新 [.rtree/OVERVIEW.md](<../../OVERVIEW.md>) 与 templates/.rtree/OVERVIEW.md.tpl（`../../../templates/.rtree/OVERVIEW.md.tpl`），补齐四类文档读写触发、主从分工和同步诊断入口，清理母库 v1 `workflow` 与 M02 未开发残留。
 - ADR-0006 改为正式记录母库 Skill 与目标项目本地兜底路径，去除待确认表述。
 
 ## 验收证据

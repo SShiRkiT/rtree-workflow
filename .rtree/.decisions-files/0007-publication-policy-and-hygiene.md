@@ -1,6 +1,6 @@
 # ADR-0007：非公开资产、工作区卫生与纯净发布策略
 
-**状态：** Accepted，待 M05 集成验收。\
+**状态：** 已接受（Accepted），M05 已落地；由 [ADR-0013](<0013-v3-architecture-and-oss-rebuild.md>) 修订。\
 **回退基线：** `release-base/v2.0.0` 是双常驻分支模型的可核验基线。回退评估应同时保留 M04 的已验收行为和证据。\
 **关联阶段：** [M05](<../.state-files/M05-publish-policy/_stage.md>)。
 

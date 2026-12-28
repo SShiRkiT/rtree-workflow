@@ -5,7 +5,7 @@
 
 客户和研发人员需要的入口不同，目标仓库也不应为引入工作流大幅迁移目录。选择根目录保留面向客户的 [README.md](<../../README.md>) 和轻量 [AGENTS.md](<../../AGENTS.md>)；研发全景放在 [.rtree/OVERVIEW.md](<../OVERVIEW.md>)，用 [.state-files/](<../.state-files/>) 与 [.decisions-files/](<../.decisions-files/>) 对应两类热索引，另设 [.scratch/](<../.scratch/>) 存临时调查。`file-repo.` 只是项目本体的逻辑名，代码、资产与产品配置继续平铺根目录。
 
-目标项目的 [Agent 入口模板](<../../templates/root/AGENTS.md.tpl>) 只保留上下文路由、Git 隔离规则、工程命令和会话收尾门禁；R-Tree 核心协作规则由 DSH Agent 预设统一承载，不在模板中重复。
+目标项目的 Agent 入口模板（`../../templates/root/AGENTS.md.tpl`） 只保留上下文路由、Git 隔离规则、工程命令和会话收尾门禁；R-Tree 核心协作规则由 DSH Agent 预设统一承载，不在模板中重复。
 
 ## 放弃的方案
 

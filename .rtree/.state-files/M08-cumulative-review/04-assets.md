@@ -2,7 +2,7 @@
 
 **状态：** `[x]` 最小修复与定向真实 Git 验证已完成。\
 **依赖：** M08 累计复核。\
-**范围：** 根 [.gitignore](<../../../.gitignore>)、受管 [.gitignore](<../../.scratch/.gitignore>) 与 [回归测试](<../../../tests/test_cumulative_assets.py>)。
+**范围：** 根 [.gitignore](<../../../.gitignore>)、受管 [.gitignore](<../../.scratch/.gitignore>) 与 回归测试（`../../../tests/test_cumulative_assets.py`）。
 
 ## 问题与修复边界
 

@@ -4,27 +4,38 @@
 
 **状态标记：** `[ ]` 待办，`[>]` 进行中，`[x]` 阶段已定稿或子项已交付（子项交付不等于阶段通过用户验收），`[-]` 已取消（可记录替代方案，不表示验收完成）。
 
-## 阶段进度树
+## 1. 当前研发焦点（Current Focus）
 
-- `[x]` **M01–M05 已完成**｜[M01 规范与模板](<.state-files/M01-spec-and-templates/_stage.md>) · [M02 初始化与升级](<.state-files/M02-initializer-cli/_stage.md>) · [M03 分支与纯净发布](<.state-files/M03-v2-branch-and-publish/_stage.md>) · [M04 持续同步与校验](<.state-files/M04-sync-gates-and-check/_stage.md>) · [M05 发布策略与工作区卫生](<.state-files/M05-publish-policy/_stage.md>)
-- `[x]` **M06：公开历史基线与存量项目修复发布**｜[阶段详档](<.state-files/M06-history-baseline/_stage.md>)
-- `[x]` **M07：未合并废弃分支归档**｜[阶段详档](<.state-files/M07-abandoned-branch/_stage.md>)
-- `[x]` **M08：M06 与 M07 累计复核**｜[阶段详档](<.state-files/M08-cumulative-review/_stage.md>)
-- `[x]` **M09：STATE.md 当前研发焦点去冗余规则与温和提醒**｜[阶段详档](<.state-files/M09-state-focus-dedup/_stage.md>)
-- `[x]` **M10：校验性能优化**｜同目标加速 11.61 倍；初跑 442 通过、3 失败、1 跳过，定向复验 4 通过；静态工具缺失未验｜[阶段详档](<.state-files/M10-validate-performance/_stage.md>)
-- `[x]` **M11：研发上下文生命周期与跨会话续接**｜A–E 已合回母库；定向回归 38 项通过，全量中途终止｜[阶段详档](<.state-files/M11-context-continuity/_stage.md>)
-- `[x]` **CodeGraph MCP 标准接入**｜Skill、发布硬拒绝及 `AGENTS.md` 受管段升级已交付；定向回归 7 项通过｜[阶段详档](<.state-files/M12-codegraph/_stage.md>)
-- `[x]` **M13：自定义纯净发布提交消息与预演线索**｜核心实现与阶段 4 终验已完成；定向 49 通过，全量 161 通过、1 跳过；真实 dry_run 预演与指纹同步通过｜[阶段详档](<.state-files/M13-custom-publish-message/_stage.md>)
-- `[ ]` **M14：v3.0.0 架构精简与开源通用化重构**｜[ADR-0013](<.decisions-files/0013-v3-architecture-and-oss-rebuild.md>) 与 6 波次 12 叶子规格详档已定稿，待开启调度模式后并行实施｜[阶段详档](<.state-files/M14-v3-open-source-rebuild/_stage.md>)
+- 当前无进行中节点。M14 叶子 01–11 已实施验收并完成母库自举与全量终验；叶子 12 为待用户显式指令的延期项，不属于进行中节点。
 
-## 基线与下一步
+## 2. 并行开发看板（Parallel Work in Progress）
 
-- **M14 回退基线（2026-12-28）：** `b22d1e71a2ef9d2bfcba963643fee10388b1d956`（`rtree-workflow` HEAD，v2.4.0 之后）；下一步由用户重新开启调度模式后按 Wave 1 → Wave 6 顺序派发执行，叶子 12 保持门禁等待。
-- **回退基线：** M02 基线 `08bdc0c`（`main` 空首提交）；M03 基线 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`；M04 回退至 `release-base/v2.0.0`。
-- **测试精简（2026-12-22）：** 删除 21 个重型 Git 防御测试文件，剩余 150 项；全量 149 通过、1 跳过，93.15 秒。
-- **Skill 描述更新（2026-12-23）：** 三份副本补充 PTC 模式调用约束，字节一致；相关回归 34 项通过。
-- **CodeGraph 接入（2026-12-24）：** 纳入 rtree 标准接入规范、DSH MCP 示例与本地索引边界；Python MCP 实现保持不变。
-- **M13 发布消息规范（2026-12-25）：** 回退基线 `1f5105007a2c5bf88f43b9facef731c1191da0ce`，核心实现合回 `fec41c79667a323d4276d7c4ef57e00f59931703`；新增 `message`、`pending_commits`、`message_warnings` 与 `Rtree-Source` Trailer，修订 ADR-0006 描述符预算并新增 ADR-0012；阶段 4 终验、清单指纹同步与真实 `dry_run` 预演均已通过。
-- **发版记录**　`v2.4.0` 已通过自定义语义化发布消息纯净发布至本地 `repo-publish`（`8841678361327415f8925ac1905fd2866d99485d`）；轻量标签 `v2.4.0` 与该分支同指此提交，`release-base/v2.4.0` 与研发基线同指 `5862b445b99521c8c6510bc02ebc7c4ce5c33029`，自定义语义化发布消息与 Trailer 上线生效。
-- **发版记录**　`v2.3.2` 已通过真实 MCP 纯净发布至本地 `repo-publish`（`6df40fa4384e87e7665a9489a71ac78b5550d5da`）；轻量标签 `v2.3.2` 与该分支同指此提交，`release-base/v2.3.2` 与研发基线同指 `10c7ec1761e1c261c35b5b3711b7717de9998042`。远端状态以远端实际引用为准。
-- **发版记录**　`v2.2.0` 纳入 M04 本地模型排除及 M05 发布策略。版本来源、纯净发布和远端核验以 [M05 验收记录](<.state-files/M05-publish-policy/_stage.md>) 及对应 Git 引用为准。
+| 任务分支或 Agent | 功能节点 | 写入范围 | 前置依赖 / 状态 |
+| --- | --- | --- | --- |
+| 暂无 | — | — | M14 Wave 1–6 已收口，无并行任务在途 |
+
+## 3. 阶段进度总览（Stages & Features Overview）
+
+状态：`[x]` 已完成 / `[>]` 进行中 / `[ ]` 待办 / `[-]` 已取消（含被替代）。`[-]` 表示功能取消而非验收完成，子项交付也不代表阶段通过验收。
+
+- `[x]` **M01–M05** (folded): [M01 规范与模板](.state-files/M01-spec-and-templates/_stage.md) · [M02 初始化与升级](.state-files/M02-initializer-cli/_stage.md) · [M03 分支与纯净发布](.state-files/M03-v2-branch-and-publish/_stage.md) · [M04 持续同步与校验](.state-files/M04-sync-gates-and-check/_stage.md) · [M05 发布策略与工作区卫生](.state-files/M05-publish-policy/_stage.md)
+- `[x]` **M06–M10** (folded): [M06 公开历史基线](.state-files/M06-history-baseline/_stage.md) · [M07 未合并废弃分支归档](.state-files/M07-abandoned-branch/_stage.md) · [M08 M06 与 M07 累计复核](.state-files/M08-cumulative-review/_stage.md) · [M09 STATE.md 焦点去冗余规则](.state-files/M09-state-focus-dedup/_stage.md) · [M10 校验性能优化](.state-files/M10-validate-performance/_stage.md)
+- `[x]` **M11–M12** (folded): [M11 研发上下文生命周期与跨会话续接](.state-files/M11-context-continuity/_stage.md) · [M12 CodeGraph MCP 标准接入](.state-files/M12-codegraph/_stage.md)
+- `[x]` **M13：自定义纯净发布提交消息与预演线索**｜核心实现与阶段 4 终验已完成；v3 重构后由 CLI 与 4 工具 MCP 承接｜[阶段详档](.state-files/M13-custom-publish-message/_stage.md)
+- `[x]` **M14：v3.0.0 架构精简与开源通用化重构**｜Wave 1–6 叶子 01–11 及独立终验修复已完成；全量回归与终验门禁通过（pytest 91 passed / validate ok / 隔离克隆 publish --dry-run 57 文件 0 违规 / 隔离 Wheel 与真钩子实测通过）｜[阶段详档](.state-files/M14-v3-open-source-rebuild/_stage.md)
+- `[ ]` **M14 叶子 12：存量 9 个 v2 仓库平滑迁移（用户门禁）**｜待用户显式指令后启动；详见 [12 存量仓库迁移详档](.state-files/M14-v3-open-source-rebuild/12-sibling-v2-repos-upgrade.md)
+
+## 4. 近期阻塞与风险提示（Blockers & Risks）
+
+| 类型 | 问题与影响范围 | 负责人 | 下一步 / 解除条件 |
+| --- | --- | --- | --- |
+| 用户门禁 | 研发主线提交、v3.0.0 正式纯净发布与 `rtree push` 尚未执行 | 用户 | 用户审批后执行 `rtree publish . -m <MSG> --version v3.0.0` 与 `rtree push <remote> --version v3.0.0` |
+| 用户门禁 | 叶子 12 存量 9 个 v2 仓库迁移 | 用户 | 用户显式确认后才启动迁移 |
+
+## 5. 最近更新（Recent Updates）
+
+- **2026-12-28 · M14 独立终验与 P1/P2 修复回归：** 修复 4 项 P1（`branch close --mode abandoned --dry-run` 退出码改为 0 与 README 对齐；存量仓 `setup` 跳过样板 `M01-foundation/` 与 `0000-adr-template.md` 并清理母库已生成的两项；`_markdown.parse_decision_status` 修正 `supersedes`/主动取代误判并清除 `engine.py` 重复正则与 7 处多余分号；`mcp_server.py` 清除 `warnings.warnings` 重复词）与 2 项 P2（母库 `AGENTS.md` 收敛为纯受管块使公开树自动省略、精简 `.gitignore`、清理清单无效 `docs/zh/**`、`.dsh-orchestrator/` 写入 `.git/info/exclude`）。补齐 4 条回归用例后全量复验通过：`pytest 91 passed in 28.22s`、`rtree validate` 0 错误、隔离克隆 `publish --dry-run` 57 文件 0 违规（公开树不含 `AGENTS.md`）。
+- **2026-12-28 · M14 叶子 11 母库自举与 v3.0.0 终验：** 本地包 `rtree-workflow 3.0.0` 安装并验证 `rtree` / `rtree-workflow` / `rtree-mcp` 入口；`rtree setup . --lang zh` 完成 v2→v3 无损清单迁移（保留 `publish_branch: repo-publish`）、双钩子刷新与 `rtree.python` 写入、`AGENTS.md` 收敛为单一 `rtree-begin/end` 受管块；旧 ADR 0004/0005/0006/0007/0009/0011/0012/0013 状态与 `DECISION.md` 索引同步；删除 `.rtree/.misc/.skill/` 旧副本；历史详档与旧 ADR 正文中指向 v3 已删路径的失效链接剥离为纯文本；终验门禁通过（pytest `87 passed in 25.80s`、`rtree validate` `ok: true, errors: []`、隔离临时克隆 `rtree publish --dry-run` `ok: true / 57 文件 / 0 违规`、`rtree install-skills` 双演练）。母库直接 `rtree publish . --dry-run` 待用户提交本次 v3 改动后复跑（`publish_manifest` 仅读 HEAD 已提交清单，HEAD 仍为 v2 清单）。
+- **2026-12-28 · M14 Wave 1–5 交付：** 叶子 01–10 完成核心契约/策略/Markdown、双语模板与单一 Skill、两分支发布与安全推送、本地钩子门禁、`close_branch`、多宿主 Skill 安装器、`setup/validate/state_fold` 引擎、CLI 与 4 工具 MCP、双语 README 与集成文档、<30 秒测试金字塔重建。
+- **2026-12-25 · M13 发布消息规范：** 新增自定义语义化 `message`、`pending_commits`、`message_warnings` 与 `Rtree-Source` Trailer；`v2.4.0` 已纯净发布至本地 `repo-publish`（`8841678361327415f8925ac1905fd2866d99485d`）。
+- **基线与发版记录：** M14 回退基线 `b22d1e71a2ef9d2bfcba963643fee10388b1d956`（v2.4.0 之后）；`v2.4.0` 发布至 `repo-publish` `8841678361327415f8925ac1905fd2866d99485d`；`v2.3.2` 发布至 `repo-publish` `6df40fa4384e87e7665a9489a71ac78b5550d5da`；`v2.2.0` 见 [M05 验收记录](.state-files/M05-publish-policy/_stage.md)。远端状态以远端实际引用为准。

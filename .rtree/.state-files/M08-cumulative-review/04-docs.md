@@ -16,7 +16,7 @@
 ## 修订内容
 
 - D1：README 预览行补 `--superseded-by ADR-0012`，与后续正式命令的 `path`、`branch`、`reason`、`superseded_by` 完全相同；两条命令只相差 `--confirmed` 与 `--confirm-token`。
-- D2：[Skill D.2 第 4 步](<../../../skills/rtree-init/SKILL.md>) 的 CLI 示例补 `[--superseded-by <同一 ADR 或提交>]`，并写明预览省略则执行也省略、预览填写则执行传同一值，增减或改值都会使 `confirm_token` 失效并须重新预览；该方法仍无 `dry_run`。未改动该节的 MCP 调用示例。
+- D2：Skill D.2 第 4 步（`../../../skills/rtree-init/SKILL.md`） 的 CLI 示例补 `[--superseded-by <同一 ADR 或提交>]`，并写明预览省略则执行也省略、预览填写则执行传同一值，增减或改值都会使 `confirm_token` 失效并须重新预览；该方法仍无 `dry_run`。未改动该节的 MCP 调用示例。
 - D3：[README](<../../../README.md>) 的“失败保留分支”收窄为“引用事务失败保留分支”，并补一句：事务已提交而回读异常时，`ok=false` 不等于一定未执行，应根据 `executed`、`deleted`、`archive_oid` 核对实际引用，用 `inspect` 确认后再处理。外部 Git 工作树并发限制的原文保留。
 
 ## 计划字段一致性
@@ -25,5 +25,5 @@ CLI 的预览与执行必须逐一相符的六项计划字段为 `archive_ref`�
 
 ## 写入边界与验收
 
-- 仅修改 [README.md](<../../../README.md>)、[skills/rtree-init/SKILL.md](<../../../skills/rtree-init/SKILL.md>) 与本文。未改 rtree-workflow Skill 副本、模板、manifest、源码、旧测试、STATE 与 ADR。
+- 仅修改 [README.md](<../../../README.md>)、skills/rtree-init/SKILL.md（`../../../skills/rtree-init/SKILL.md`） 与本文。未改 rtree-workflow Skill 副本、模板、manifest、源码、旧测试、STATE 与 ADR。
 - 验收为 read 回读修改处、核对两组预览/执行参数对应关系，以及 `git diff --check`；按授权未运行 `pytest`，未升级、未安装、未提交、未外部访问。

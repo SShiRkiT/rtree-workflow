@@ -1,4 +1,4 @@
-"""存量公开历史基线的严格校验。"""
+"""Strict validation of historical public baselines for v3."""
 
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ _OBJECT_ID_PATTERN = re.compile(r"[0-9a-fA-F]{40}")
 def _normalize_oid(value: object, field: str) -> str:
     if not isinstance(value, str) or not _OBJECT_ID_PATTERN.fullmatch(value):
         raise WorkflowError(
-            f"{field} 必须是恰好 40 位 ASCII 十六进制提交 OID。"
+            f"{field} must be exactly 40 ASCII hexadecimal characters "
+            "representing a commit OID."
         )
     return value.lower()
 
@@ -25,10 +26,14 @@ def _object_type(
     try:
         result = callback(oid)
     except Exception as error:
-        raise WorkflowError(f"无法验证 {field} 对象类型：{error}") from None
+        raise WorkflowError(
+            f"Could not verify object type for {field}: {error}"
+        ) from None
     if result != "commit":
-        actual = result if result is not None else "缺失"
-        raise WorkflowError(f"{field} 必须解析为 commit，实际为 {actual!r}。")
+        actual = result if result is not None else "missing"
+        raise WorkflowError(
+            f"{field} must resolve to a commit object, got {actual!r}."
+        )
     return result
 
 
@@ -39,7 +44,7 @@ def checked_history_baseline(
     object_type: Callable[[str], str | None],
     is_ancestor: Callable[[str, str], bool],
 ) -> str | None:
-    """校验并返回规范化的历史基线 OID，缺字段时返回 None。"""
+    """Validate and return the normalized baseline OID, or None if absent."""
     validate_manifest(manifest)
     publish_policy = manifest["publish_policy"]
     if "history_baseline" not in publish_policy:
@@ -55,9 +60,15 @@ def checked_history_baseline(
     try:
         ancestor = is_ancestor(baseline, tip_oid)
     except Exception as error:
-        raise WorkflowError(f"无法验证 history_baseline 祖先关系：{error}") from None
+        raise WorkflowError(
+            "Could not verify history_baseline ancestor relationship: "
+            f"{error}"
+        ) from None
     if ancestor is not True:
-        raise WorkflowError("history_baseline 必须是 tip 的祖先提交（包含 tip 本身）。")
+        raise WorkflowError(
+            "history_baseline must be an ancestor of tip (tip itself is "
+            "allowed)."
+        )
     return baseline
 
 

@@ -14,7 +14,7 @@
 
 ## 定向验证证据
 
-运行 [test_protocol](<../../../tests/test_protocol.py>)、test_cli_mcp_v2 和新增 test_branch_archive_interfaces：
+运行 test_protocol（`../../../tests/test_protocol.py`）、test_cli_mcp_v2 和新增 test_branch_archive_interfaces：
 
 ```text
 PYTHONPATH='src;tests' <runtime-python> -m unittest test_protocol test_cli_mcp_v2 test_branch_archive_interfaces -v

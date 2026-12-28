@@ -14,7 +14,7 @@
 ## 定稿结论
 
 - Git 隔离采用单一独立 `workflow` 分支，配合 `pre-merge-commit`、`pre-push` 在钩子覆盖范围内硬拦截。
-- Agent 入口采用精简版 35 行 [AGENTS.md.tpl](<../../../templates/root/AGENTS.md.tpl>)。
+- Agent 入口采用精简版 35 行 AGENTS.md.tpl（`../../../templates/root/AGENTS.md.tpl`）。
 
 ## 验收清单
 
