@@ -4,41 +4,98 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rtree-workflow"
-version = "2.4.0"
-description = "Deterministic R-Tree workflow engine, CLI, and stdio MCP server"
+version = "3.0.0"
+description = "Deterministic R-Tree workflow engine, CLI, and stdio MCP server for AI coding agents"
+readme = "README.md"
 requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "SShiRkiT" },
+]
+keywords = [
+    "ai-agent",
+    "coding-agent",
+    "workflow",
+    "git",
+    "documentation",
+    "cli",
+    "mcp",
+    "r-tree",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Documentation",
+    "Topic :: Software Development :: Version Control :: Git",
+]
 dependencies = []
 
+[project.urls]
+Repository = "https://github.com/SShiRkiT/rtree-workflow"
+Issues = "https://github.com/SShiRkiT/rtree-workflow/issues"
+
 [project.scripts]
+rtree = "rtree_workflow.cli:main"
 rtree-workflow = "rtree_workflow.cli:main"
 rtree-mcp = "rtree_workflow.mcp_server:main"
+
+[tool.setuptools]
+license-files = ["LICENSE"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
-# Wheel data is built directly from the checked-in canonical templates.
+# Wheel data is built directly from the checked-in canonical templates,
+# hooks, policy schema, and the single canonical Skill.
 [tool.setuptools.data-files]
-"share/rtree-workflow/templates/root" = ["templates/root/*.md.tpl"]
-"share/rtree-workflow/templates/.rtree" = ["templates/.rtree/*.md.tpl"]
-"share/rtree-workflow/templates/.rtree/.misc/.skill/rtree-workflow" = [
-    "templates/.rtree/.misc/.skill/rtree-workflow/SKILL.md",
+"share/rtree-workflow/templates/en" = ["templates/en/AGENTS.md.tpl", "templates/en/README.md.tpl"]
+"share/rtree-workflow/templates/en/.rtree" = [
+    "templates/en/.rtree/OVERVIEW.md.tpl",
+    "templates/en/.rtree/CONTEXT.md.tpl",
+    "templates/en/.rtree/STATE.md.tpl",
+    "templates/en/.rtree/DECISION.md.tpl",
 ]
-"share/rtree-workflow/templates/.rtree/.state-files/M01-foundation" = [
-    "templates/.rtree/.state-files/M01-foundation/*.md.tpl",
+"share/rtree-workflow/templates/en/.rtree/.state-files/M01-foundation" = [
+    "templates/en/.rtree/.state-files/M01-foundation/_stage.md.tpl",
+    "templates/en/.rtree/.state-files/M01-foundation/01-feature-template.md.tpl",
 ]
-"share/rtree-workflow/templates/.rtree/.decisions-files" = [
-    "templates/.rtree/.decisions-files/*.md.tpl",
+"share/rtree-workflow/templates/en/.rtree/.decisions-files" = [
+    "templates/en/.rtree/.decisions-files/0000-adr-template.md.tpl",
 ]
-"share/rtree-workflow/templates/.rtree/.scratch" = [
-    "templates/.rtree/.scratch/.gitignore",
+"share/rtree-workflow/templates/zh" = ["templates/zh/AGENTS.md.tpl", "templates/zh/README.md.tpl"]
+"share/rtree-workflow/templates/zh/.rtree" = [
+    "templates/zh/.rtree/OVERVIEW.md.tpl",
+    "templates/zh/.rtree/CONTEXT.md.tpl",
+    "templates/zh/.rtree/STATE.md.tpl",
+    "templates/zh/.rtree/DECISION.md.tpl",
+]
+"share/rtree-workflow/templates/zh/.rtree/.state-files/M01-foundation" = [
+    "templates/zh/.rtree/.state-files/M01-foundation/_stage.md.tpl",
+    "templates/zh/.rtree/.state-files/M01-foundation/01-feature-template.md.tpl",
+]
+"share/rtree-workflow/templates/zh/.rtree/.decisions-files" = [
+    "templates/zh/.rtree/.decisions-files/0000-adr-template.md.tpl",
+]
+"share/rtree-workflow/templates/shared/.scratch" = [
+    "templates/shared/.scratch/.gitignore",
 ]
 "share/rtree-workflow/templates/git/hooks" = [
     "templates/git/hooks/pre-merge-commit",
     "templates/git/hooks/pre-push",
 ]
-
 "share/rtree-workflow/templates/policy" = [
     "templates/policy/manifest-policy.schema.json",
+]
+"share/rtree-workflow/skills/rtree-workflow" = [
+    "skills/rtree-workflow/SKILL.md",
 ]
 
 [tool.pytest.ini_options]

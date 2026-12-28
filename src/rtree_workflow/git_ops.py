@@ -1,32 +1,28 @@
-"""Git operations that leave the user's checkout and index untouched."""
+"""Git primitives for the two-branch model, clean publishing, and safe pushes."""
+
+from __future__ import annotations
 
 import json
 import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
-from ._files import (
-    files_under,
-    hook_templates,
-    is_redirect,
-    local_path,
-    sha256,
-    write_bytes,
-)
+from ._files import hook_templates, is_redirect, sha256, write_bytes
+from ._markdown import has_rtree_block, public_broken_links, strip_rtree_block
 from .history_policy import checked_history_baseline
 from .models import (
     ARCHIVE_TAG_PREFIX,
-    GIT_MODEL_V2,
+    DEFAULT_PUBLISH_BRANCH,
+    GIT_MODEL_V3,
     HOOK_NAMES,
     MANIFEST_PATH,
     PRIVATE_BACKUP_REMOTE_CONFIG,
-    PUBLISH_BRANCH,
-    PUBLISH_REF,
-    RELEASE_BASE_TAG_PREFIX,
+    PYTHON_CONFIG_KEY,
     RTREE_SOURCE_TRAILER,
     WORKFLOW_BRANCH,
     WORKFLOW_REF,
@@ -40,155 +36,314 @@ _GIT_OVERRIDES = (
     "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_GRAFT_FILE",
     "GIT_SHALLOW_FILE",
 )
-LOCAL_EXCLUDE_RULE = "/dsh-orchestrator-model.md"
-LOCAL_EXCLUDE_CHANGE = "git:info/exclude"
 _TREE_OID = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _TREE_BATCH_SIZE = 128
 _TREE_MODES = {
     "40000": "tree", "100644": "blob", "100755": "blob",
     "120000": "blob", "160000": "commit",
 }
+_WORKFLOW_METADATA_ROOT = ".rtree"
+_AGENTS_PATH = "AGENTS.md"
+_METADATA_ORDER = ("AGENTS.md", ".rtree")
+_BRANCH_INVALID = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{")
+_REMOTE_INVALID = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{")
+_VERSION_PATTERN = re.compile(
+    r"v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?"
+)
+_CONVENTIONAL_SUBJECT = re.compile(
+    r"^(feat|fix|bugfix|docs|style|refactor|perf|test|build|ci|chore|revert)"
+    r"(\([A-Za-z0-9_./-]+\))?!?: \S+"
+)
+_SOURCE_TRAILER_LINE = re.compile(
+    r"^Rtree-Source:\s*((?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64}))\s*$",
+    re.MULTILINE,
+)
+_INTERNAL_MESSAGE_TERMS = (
+    ".rtree",
+    "AGENTS.md",
+    "rtree-workflow",
+    ".scratch",
+    "archive/abandoned/",
+    ".state-files",
+    ".decisions-files",
+    ".manifest.json",
+)
 
 
 def _raw_tree_entries(
     root: Path, data: bytes, width: int,
 ) -> list[tuple[str, str, str, bytes]]:
     """Validate one binary tree object without reading any referenced object."""
-    entries = []
+    entries: list[tuple[str, str, str, bytes]] = []
     seen_names: set[bytes] = set()
     position = 0
-    previous_key = None
+    previous_key: bytes | None = None
     while position < len(data):
         space = data.find(b" ", position)
         if space <= position:
-            raise WorkflowError(f"Git 树对象格式损坏，缺少模式分隔：{root}")
+            raise WorkflowError(
+                f"Corrupt Git tree object (missing mode separator): {root}"
+            )
         mode_bytes = data[position:space]
         try:
             mode = mode_bytes.decode("ascii")
         except UnicodeDecodeError as exc:
-            raise WorkflowError(f"Git 树对象模式损坏：{root}") from exc
+            raise WorkflowError(
+                f"Corrupt Git tree object mode: {root}"
+            ) from exc
         if mode not in _TREE_MODES:
-            raise WorkflowError(f"Git 树对象含无效模式 {mode!r}：{root}")
+            raise WorkflowError(
+                f"Git tree object has invalid mode {mode!r}: {root}"
+            )
         nul = data.find(b"\0", space + 1)
         if nul < 0:
-            raise WorkflowError(f"Git 树对象格式损坏，缺少名称分隔：{root}")
+            raise WorkflowError(
+                f"Corrupt Git tree object (missing name separator): {root}"
+            )
         name = data[space + 1:nul]
         if (
             not name or b"/" in name or name in (b".", b"..")
             or name in seen_names
         ):
-            raise WorkflowError(f"Git 树对象含无效条目名称：{root}")
+            raise WorkflowError(
+                f"Git tree object contains an invalid entry name: {root}"
+            )
         seen_names.add(name)
         kind = _TREE_MODES[mode]
         key = name + (b"/" if kind == "tree" else b"")
         if previous_key is not None and key <= previous_key:
-            raise WorkflowError(f"Git 树对象条目顺序或名称无效：{root}")
+            raise WorkflowError(
+                f"Git tree object entries are out of order: {root}"
+            )
         previous_key = key
         start = nul + 1
         end = start + width
         if end > len(data):
-            raise WorkflowError(f"Git 树对象格式损坏，对象 ID 不完整：{root}")
+            raise WorkflowError(
+                f"Corrupt Git tree object (truncated object ID): {root}"
+            )
         entries.append((mode, kind, data[start:end].hex(), name))
         position = end
     return entries
 
 
+def _agents_state_from_blob(
+    blob: bytes, *, project_tree: bool,
+) -> tuple[str, bytes | None]:
+    """Classify root AGENTS.md and return sanitized bytes when stripped."""
+    if not has_rtree_block(blob.decode("utf-8", errors="replace")):
+        return "plain", None
+    if not project_tree:
+        return "leaked", None
+    try:
+        text = blob.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise WorkflowError(
+            "AGENTS.md is not valid UTF-8; cannot strip the workflow block."
+        ) from exc
+    stripped = strip_rtree_block(text)
+    if stripped is None:
+        return "omitted", None
+    return "sanitized", stripped.encode("utf-8")
+
+
+def metadata_violations(paths: Iterable[str]) -> list[dict]:
+    """Build policy violations for leaked workflow metadata paths."""
+    return [
+        {
+            "path": path,
+            "rule": "workflow_metadata",
+            "reason": "Contains workflow metadata",
+            "kind": "metadata",
+        }
+        for path in sorted(paths)
+    ]
+
+
+def _path_root(path: str) -> str:
+    return path.split("/", 1)[0]
+
+
+def _audit_tree_entries(
+    entries: dict[str, tuple[str, str, str]],
+    root_names: set[str],
+    manifest: dict,
+    *,
+    historical_exemption: bool = False,
+    project_tree: bool = False,
+    agents_state: str = "absent",
+) -> list[dict]:
+    """Apply path, root-entry, and metadata rules to an audited tree."""
+    if project_tree:
+        paths = {
+            path for path in entries
+            if _path_root(path) != _WORKFLOW_METADATA_ROOT
+            and not (path == _AGENTS_PATH and agents_state == "omitted")
+        }
+    else:
+        paths = set(entries)
+    forbidden = manifest["workspace_hygiene"]["forbidden_root_entries"]
+    if forbidden:
+        forbidden_folded = {str(name).casefold() for name in forbidden}
+        occupied = {_path_root(path) for path in paths}
+        paths.update(
+            name for name in root_names
+            if name.casefold() in forbidden_folded and name not in occupied
+        )
+    violations = audit_paths(
+        manifest, sorted(paths), historical_exemption=historical_exemption,
+    )
+    if not project_tree:
+        metadata: list[str] = []
+        if _WORKFLOW_METADATA_ROOT in root_names:
+            metadata.append(_WORKFLOW_METADATA_ROOT)
+        if agents_state == "leaked":
+            metadata.append(_AGENTS_PATH)
+        violations.extend(metadata_violations(metadata))
+    return violations
+
+
 class _TreeBatch:
-    """Read request-local trees through bounded cat-file --batch commands."""
+    """Read request-local trees and blobs through bounded cat-file batches."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self._agents_blobs: dict[str, bytes] = {}
 
     @staticmethod
-    def _width(trees: list[str]) -> int:
-        if not trees:
-            raise WorkflowError("批量读取树对象缺少对象 ID。")
+    def _width(objects: list[str]) -> int:
+        if not objects:
+            raise WorkflowError("Batch Git object read without object IDs.")
         widths = set()
-        for tree in trees:
+        for value in objects:
             try:
-                encoded = tree.encode("ascii", errors="strict")
+                encoded = value.encode("ascii", errors="strict")
             except UnicodeEncodeError as exc:
-                raise WorkflowError(f"Git 树对象 ID 无效：{tree!r}") from exc
+                raise WorkflowError(
+                    f"Invalid Git object ID: {value!r}"
+                ) from exc
             if not _TREE_OID.fullmatch(encoded):
-                raise WorkflowError(f"Git 树对象 ID 无效：{tree!r}")
+                raise WorkflowError(f"Invalid Git object ID: {value!r}")
             widths.add(len(encoded) // 2)
         if len(widths) != 1:
-            raise WorkflowError("同一批 Git 树对象的散列宽度不一致。")
+            raise WorkflowError(
+                "Objects in one Git batch use different hash widths."
+            )
         return widths.pop()
 
-    def _read(self, trees: list[str]) -> dict[str, bytes]:
-        if not 1 <= len(trees) <= _TREE_BATCH_SIZE:
-            raise WorkflowError("Git 树对象批量大小超出限制。")
-        width = self._width(trees)
-        payload = b"".join(tree.encode("ascii") + b"\n" for tree in trees)
+    def _read(
+        self, objects: list[str], *, kind: bytes = b"tree",
+    ) -> dict[str, bytes]:
+        if not 1 <= len(objects) <= _TREE_BATCH_SIZE:
+            raise WorkflowError("Git batch read size is out of range.")
+        width = self._width(objects)
+        payload = b"".join(value.encode("ascii") + b"\n" for value in objects)
         data = git(self.root, "cat-file", "--batch", data=payload)
-        objects: dict[str, bytes] = {}
+        result: dict[str, bytes] = {}
         position = 0
-        for tree in trees:
+        for value in objects:
             end = data.find(b"\n", position)
             if end < 0:
-                raise WorkflowError(f"Git 树对象批量响应不完整：{tree}")
+                raise WorkflowError(
+                    f"Incomplete Git batch response for object: {value}"
+                )
             header = data[position:end].split(b" ")
             position = end + 1
             if (
-                len(header) != 3 or header[0] != tree.encode("ascii")
-                or header[1] != b"tree" or not header[2].isdigit()
+                len(header) != 3 or header[0] != value.encode("ascii")
+                or header[1] != kind or not header[2].isdigit()
             ):
-                raise WorkflowError(f"Git 树对象缺失或响应头无效：{tree}")
-            try:
-                size = int(header[2])
-            except ValueError as exc:
-                raise WorkflowError(f"Git 树对象响应大小无效：{tree}") from exc
+                raise WorkflowError(
+                    f"Missing or invalid Git {kind.decode()} object: {value}"
+                )
+            size = int(header[2])
             if str(size).encode("ascii") != header[2]:
-                raise WorkflowError(f"Git 树对象响应大小无效：{tree}")
+                raise WorkflowError(
+                    f"Invalid Git object size in batch response: {value}"
+                )
             end = position + size
             if end >= len(data) or data[end:end + 1] != b"\n":
-                raise WorkflowError(f"Git 树对象响应长度或分隔无效：{tree}")
-            objects[tree] = data[position:end]
+                raise WorkflowError(
+                    f"Invalid Git batch response length for object: {value}"
+                )
+            result[value] = data[position:end]
             position = end + 1
         if position != len(data):
-            raise WorkflowError("Git 树对象批量响应含多余数据。")
-        return objects
+            raise WorkflowError("Git batch response contains trailing data.")
+        return result
+
+    def blobs(self, oids: Iterable[str]) -> dict[str, bytes]:
+        """Read blob contents in bounded batches."""
+        unique = list(dict.fromkeys(oids))
+        result: dict[str, bytes] = {}
+        for start in range(0, len(unique), _TREE_BATCH_SIZE):
+            chunk = unique[start:start + _TREE_BATCH_SIZE]
+            result.update(self._read(chunk, kind=b"blob"))
+        return result
+
+    def _ensure_agent_blobs(self, oids: Iterable[str]) -> None:
+        missing = [
+            oid for oid in dict.fromkeys(oids)
+            if oid not in self._agents_blobs
+        ]
+        if missing:
+            self._agents_blobs.update(self.blobs(missing))
 
     def history_metadata(self, trees: Iterable[str]) -> list[str]:
-        """Inspect only root trees; never descend into their entries."""
+        """Inspect root trees and find .rtree or a leaked AGENTS.md block."""
         roots = list(dict.fromkeys(trees))
-        found: set[str] = set()
+        has_rtree = False
+        has_block = False
         for start in range(0, len(roots), _TREE_BATCH_SIZE):
             chunk = roots[start:start + _TREE_BATCH_SIZE]
             objects = self._read(chunk)
-            width = self._width([roots[0]])
+            width = self._width([chunk[0]])
+            agents_oids: list[str] = []
             for tree in chunk:
-                names = {
-                    entry[3] for entry in _raw_tree_entries(
-                        self.root, objects[tree], width,
-                    )
-                }
-                found.update(
-                    name for name in _METADATA_NAMES
-                    if name.encode("ascii") in names
+                entries = _raw_tree_entries(
+                    self.root, objects[tree], width,
                 )
-                if len(found) == len(_METADATA_NAMES):
-                    break
-            if len(found) == len(_METADATA_NAMES):
+                for _, kind, oid, name in entries:
+                    if name == _WORKFLOW_METADATA_ROOT.encode("ascii"):
+                        has_rtree = True
+                    elif name == _AGENTS_PATH.encode("ascii") and kind == "blob":
+                        agents_oids.append(oid)
+            if agents_oids and not has_block:
+                self._ensure_agent_blobs(agents_oids)
+                has_block = any(
+                    has_rtree_block(
+                        self._agents_blobs[oid].decode(
+                            "utf-8", errors="replace"
+                        )
+                    )
+                    for oid in agents_oids
+                )
+            if has_rtree and has_block:
                 break
-        return [name for name in _METADATA_NAMES if name in found]
+        found: set[str] = set()
+        if has_rtree:
+            found.add(_WORKFLOW_METADATA_ROOT)
+        if has_block:
+            found.add(_AGENTS_PATH)
+        return [name for name in _METADATA_ORDER if name in found]
 
-    def _walk(self, roots: list[str]) -> dict[
-        str, list[tuple[str, str, str, bytes]],
-    ]:
+    def _walk(
+        self, roots: list[str],
+    ) -> dict[str, list[tuple[str, str, str, bytes]]]:
         parsed: dict[str, list[tuple[str, str, str, bytes]]] = {}
         discovered = set(roots)
         pending = roots
         while pending:
             layer = list(dict.fromkeys(pending))
-            following = []
+            following: list[str] = []
             for start in range(0, len(layer), _TREE_BATCH_SIZE):
                 chunk = layer[start:start + _TREE_BATCH_SIZE]
                 objects = self._read(chunk)
-                width = self._width([layer[0]])
+                width = self._width([chunk[0]])
                 for tree in chunk:
-                    entries = _raw_tree_entries(self.root, objects[tree], width)
+                    entries = _raw_tree_entries(
+                        self.root, objects[tree], width,
+                    )
                     parsed[tree] = entries
                     for _, kind, child, _ in entries:
                         if kind == "tree" and child not in discovered:
@@ -200,7 +355,8 @@ class _TreeBatch:
 
     @staticmethod
     def _entries_and_roots(
-        root: str, parsed: dict[str, list[tuple[str, str, str, bytes]]],
+        root: str,
+        parsed: dict[str, list[tuple[str, str, str, bytes]]],
     ) -> tuple[dict[str, tuple[str, str, str]], set[str]]:
         entries: dict[str, tuple[str, str, str]] = {}
         root_names: set[str] = set()
@@ -212,7 +368,7 @@ class _TreeBatch:
                     name = raw_name.decode("utf-8")
                 except UnicodeDecodeError as exc:
                     raise WorkflowError(
-                        f"Git 树条目名称不是有效 UTF-8：{tree}"
+                        f"Git tree entry name is not valid UTF-8: {tree}"
                     ) from exc
                 path = prefix + name
                 if kind == "tree":
@@ -224,7 +380,10 @@ class _TreeBatch:
         return entries, root_names
 
     def audit_trees(
-        self, trees: Iterable[str], manifest: dict, *,
+        self,
+        trees: Iterable[str],
+        manifest: dict,
+        *,
         historical_exemption: bool = False,
         project_tree: bool = False,
     ) -> list[dict]:
@@ -234,48 +393,49 @@ class _TreeBatch:
         for start in range(0, len(roots), _TREE_BATCH_SIZE):
             chunk = roots[start:start + _TREE_BATCH_SIZE]
             parsed = self._walk(chunk)
+            prepared: list[
+                tuple[dict[str, tuple[str, str, str]], set[str], str]
+            ] = []
+            agents_oids: list[str] = []
             for tree in chunk:
                 entries, root_names = self._entries_and_roots(tree, parsed)
+                agents = entries.get(_AGENTS_PATH)
+                if agents is not None and agents[1] == "blob":
+                    agents_oids.append(agents[2])
+                prepared.append((entries, root_names, tree))
+            if agents_oids:
+                self._ensure_agent_blobs(agents_oids)
+            for entries, root_names, tree in prepared:
+                state = "absent"
+                agents = entries.get(_AGENTS_PATH)
+                if agents is not None and agents[1] == "blob":
+                    state, _ = _agents_state_from_blob(
+                        self._agents_blobs[agents[2]],
+                        project_tree=project_tree,
+                    )
                 violations.extend(_audit_tree_entries(
                     entries, root_names, manifest,
                     historical_exemption=historical_exemption,
                     project_tree=project_tree,
+                    agents_state=state,
                 ))
             del parsed
         return violations
 
 
-_PROTECTED_BRANCHES = {WORKFLOW_BRANCH, PUBLISH_BRANCH, "main", "master"}
-_VERSION_PATTERN = re.compile(
-    r"v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?"
-)
-_CONVENTIONAL_SUBJECT = re.compile(
-    r"^(feat|fix|bugfix|docs|style|refactor|perf|test|build|ci|chore|revert)"
-    r"(\([A-Za-z0-9_./-]+\))?!?: \S+"
-)
-_SOURCE_TRAILER_LINE = re.compile(
-    r"^Rtree-Source:\s*([0-9a-fA-F]{40})\s*$", re.MULTILINE,
-)
-_INTERNAL_MESSAGE_TERMS = (
-    ".rtree",
-    "AGENTS.md",
-    "rtree-workflow",
-    ".scratch",
-    "release-base/",
-    "archive/abandoned/",
-    ".state-files",
-    ".decisions-files",
-    ".manifest.json",
-)
-
-
-def git_result(
-    root: Path, *args: str, data: bytes | None = None
+def _run_git(
+    root: Path,
+    args: list[str],
+    *,
+    data: bytes | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run Git without a shell or inherited repository/index overrides."""
     env = os.environ.copy()
     for key in _GIT_OVERRIDES:
         env.pop(key, None)
+    if extra_env:
+        env.update(extra_env)
     env.update(LC_ALL="C", GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1")
     try:
         return subprocess.run(
@@ -287,18 +447,25 @@ def git_result(
             check=False,
         )
     except OSError as exc:
-        raise WorkflowError(f"无法运行 Git：{exc}") from exc
+        raise WorkflowError(f"Failed to run Git: {exc}") from exc
+
+
+def git_result(
+    root: Path, *args: str, data: bytes | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run Git without a shell or inherited repository/index overrides."""
+    return _run_git(root, list(args), data=data)
 
 
 def _checked(result: subprocess.CompletedProcess[bytes]) -> bytes:
     if result.returncode:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
-        raise WorkflowError(detail or f"Git 退出码：{result.returncode}")
+        raise WorkflowError(detail or f"Git exited with code {result.returncode}.")
     return result.stdout
 
 
 def git(root: Path, *args: str, data: bytes | None = None) -> bytes:
-    """Return raw stdout, reporting UTF-8 Git failures with context."""
+    """Return raw stdout, reporting Git failures with context."""
     return _checked(git_result(root, *args, data=data))
 
 
@@ -306,10 +473,18 @@ def _text(root: Path, *args: str) -> str:
     return git(root, *args).decode("utf-8", errors="replace").rstrip("\r\n")
 
 
+def _git_with_index(root: Path, index: Path, *args: str) -> bytes:
+    result = _run_git(
+        root, list(args), extra_env={"GIT_INDEX_FILE": str(index)},
+    )
+    return _checked(result)
+
+
 def ref_commit(root: Path, ref: str) -> str | None:
     """Return the reference's commit ID, or None for a missing reference."""
-    result = git_result(root, "rev-parse", "--quiet",
-        "--verify", f"{ref}^{{commit}}")
+    result = git_result(
+        root, "rev-parse", "--quiet", "--verify", f"{ref}^{{commit}}",
+    )
     if result.returncode == 1:
         return None
     return _checked(result).decode("ascii").strip()
@@ -320,14 +495,16 @@ def current_branch(root: Path) -> str | None:
     result = git_result(root, "symbolic-ref", "--quiet", "--short", "HEAD")
     if result.returncode == 1:
         return None
-    return _checked(result).decode("utf-8").rstrip("\r\n")
+    return _checked(result).decode("utf-8", errors="replace").rstrip("\r\n")
 
 
 def assert_git_root(root: Path) -> None:
     """Require a genuine Git worktree root before mutating anything."""
     top = Path(_text(root, "rev-parse", "--show-toplevel")).resolve()
-    if top != root:
-        raise WorkflowError(f"目标并非 Git 工作区根目录：{root}")
+    if top != root.resolve():
+        raise WorkflowError(
+            f"Target is not the root of a Git worktree: {root}"
+        )
 
 
 def _name_status(data: bytes) -> list[dict[str, str]]:
@@ -346,7 +523,9 @@ def _name_status(data: bytes) -> list[dict[str, str]]:
                 )
             changes.append(change)
     except StopIteration as exc:
-        raise WorkflowError("Git 返回了不完整的工作区变更记录。") from exc
+        raise WorkflowError(
+            "Git returned an incomplete worktree change record."
+        ) from exc
     return changes
 
 
@@ -400,7 +579,7 @@ def find_ancestor_git_root(target: Path) -> Path | None:
     try:
         git_dir = _discover_git_dir(target)
     except WorkflowError as exc:
-        # Git-less inspection and --no-init-git must still work without Git.
+        # Git-less inspection and --no-git must still work without Git.
         if isinstance(exc.__cause__, FileNotFoundError):
             return None
         raise
@@ -414,105 +593,36 @@ def find_ancestor_git_root(target: Path) -> Path | None:
     return Path(top).resolve()
 
 
-def init_main(root: Path) -> str:
-    """Create a Git repo whose initial main commit contains no files."""
-    if _discover_git_dir(root) is not None:
-        raise WorkflowError("目标位于已有 Git 仓库，拒绝嵌套建仓。")
-    result = git_result(root, "init", "-b", "main", "--template=")
-    if result.returncode:
-        detail = result.stderr.lower()
-        if b"unknown switch" not in detail and b"unknown option" not in detail:
-            _checked(result)
-        git(root, "init", "--template=")
-        git(root, "symbolic-ref", "HEAD", "refs/heads/main")
-    return git(
-        root,
-        *_identity_config(root),
-        "-c", "core.hooksPath=.git/rtree-bootstrap-no-hooks",
-        "-c", "commit.gpgsign=false",
-        "commit", "--allow-empty", "-m", "chore: initial empty commit",
-    ).decode("utf-8", errors="replace").strip()
-
-
-def ensure_workflow_branch(root: Path) -> bool:
-    """Create the workflow branch at HEAD without switching branches."""
-    if ref_commit(root, WORKFLOW_REF) is not None:
-        return False
-    head = ref_commit(root, "HEAD")
-    if head is None:
-        return False
-    git(root, "update-ref", WORKFLOW_REF, head, "0" * len(head))
-    return True
-
-
 def _absolute(root: Path, name: str) -> Path:
     path = Path(name)
     return path if path.is_absolute() else root / path
-
-
-def ensure_local_model_exclude(
-    root: Path, *, dry_run: bool = False,
-) -> dict[str, object]:
-    """Ensure the repository-local rule while preserving existing bytes."""
-    status: dict[str, object] = {
-        "ok": False, "rule": LOCAL_EXCLUDE_RULE, "present": None,
-        "added": False,
-    }
-    try:
-        root = root.resolve()
-        assert_git_root(root)
-        common = _absolute(root, _text(root, "rev-parse", "--git-common-dir"))
-        if is_redirect(common):
-            raise WorkflowError(f"拒绝写入重定向的 Git 公共目录：{common}")
-        path = local_path(common, "info/exclude")
-        try:
-            mode = path.stat().st_mode
-        except FileNotFoundError:
-            content = b""
-        else:
-            if not stat.S_ISREG(mode):
-                raise WorkflowError(f"Git 排除规则路径不是普通文件：{path}")
-            content = path.read_bytes()
-        rule = LOCAL_EXCLUDE_RULE.encode("ascii")
-        lines = content.removeprefix(b"\xef\xbb\xbf").split(b"\n")
-        status["present"] = any(
-            line.removesuffix(b"\r").rstrip(b" ") == rule for line in lines
-        )
-        if not status["present"] and not dry_run:
-            # Keep the existing newline convention and add a separator if needed.
-            newline = b"\r\n" if b"\r\n" in content else b"\n"
-            separator = (
-                newline if content and not content.endswith(b"\n") else b""
-            )
-            updated = content + separator + rule + newline
-            status["added"] = write_bytes(path, updated)
-            status["present"] = True
-        status["ok"] = True
-    except (OSError, ValueError, WorkflowError) as exc:
-        status["error"] = f"无法处理 Git 本地排除规则：{exc}"
-    return status
 
 
 def hooks_directory(root: Path, *, for_write: bool = False) -> Path:
     """Resolve actual Git hook location; forbid shared custom write paths."""
     common = _absolute(root, _text(root, "rev-parse", "--git-common-dir"))
     default = common / "hooks"
-    configured = git_result(root, "config", "--path",
-        "--get", "core.hooksPath")
+    configured = git_result(
+        root, "config", "--path", "--get", "core.hooksPath",
+    )
     if configured.returncode == 1:
         effective = default
     else:
         value = _checked(configured).decode("utf-8").rstrip("\r\n")
         effective = _absolute(root, value)
     if for_write:
-        if effective.resolve() != default.resolve(
-            ) or not effective.is_absolute():
-            raise WorkflowError(f"拒绝覆盖自定义 Git 钩子目录：{effective}")
-        if is_redirect(common) or is_redirect(
-            default) or is_redirect(effective):
-            raise WorkflowError(f"拒绝写入重定向的 Git 钩子目录：{effective}")
+        if effective.resolve() != default.resolve() or not effective.is_absolute():
+            raise WorkflowError(
+                f"Refusing to overwrite a custom Git hooks directory: {effective}"
+            )
+        if is_redirect(common) or is_redirect(default) or is_redirect(effective):
+            raise WorkflowError(
+                f"Refusing to write to a redirected Git hooks directory: {effective}"
+            )
         if effective.exists() and not effective.is_dir():
-            raise WorkflowError(f"Git 钩子目录不是目录：{effective}")
+            raise WorkflowError(
+                f"Git hooks path is not a directory: {effective}"
+            )
     return effective
 
 
@@ -527,14 +637,11 @@ def hook_digests(root: Path) -> dict[str, str]:
     return result
 
 
-def _legacy_template(current: bytes, source: bytes) -> bool:
-    current = current.replace(b"\r\n", b"\n")
-    source = source.replace(b"\r\n", b"\n")
-    return current in (source, source.replace(b"rtree-workflow", b"workflow"))
-
-
 def plan_hooks(
-    root: Path, previous: dict[str, str | tuple[str, ...]], *, upgrade: bool = False
+    root: Path,
+    previous: dict[str, str | tuple[str, ...]],
+    *,
+    upgrade: bool = False,
 ) -> tuple[Path, dict[str, bytes]]:
     """Preflight hook files; only replace known managed hook content."""
     directory = hooks_directory(root, for_write=True)
@@ -542,7 +649,9 @@ def plan_hooks(
     for name, expected in hook_templates().items():
         target = directory / name
         if is_redirect(target) or (target.exists() and not target.is_file()):
-            raise WorkflowError(f"Git 钩子路径不是普通文件：{target}")
+            raise WorkflowError(
+                f"Git hook path is not a regular file: {target}"
+            )
         old = target.read_bytes() if target.is_file() else None
         if old == expected and (
             os.name == "nt" or target.stat().st_mode & stat.S_IXUSR
@@ -555,10 +664,11 @@ def plan_hooks(
             managed = (
                 sha256(old) in known
                 or sha256(old.replace(b"\r\n", b"\n")) in known
-                or _legacy_template(old, expected)
             )
             if not upgrade or not managed:
-                raise WorkflowError(f"钩子内容冲突，请保留并人工处理：{target}")
+                raise WorkflowError(
+                    f"Hook content conflict; keep and resolve manually: {target}"
+                )
         changes[name] = expected
     return directory, changes
 
@@ -576,109 +686,51 @@ def _tree(root: Path, records: list[bytes]) -> str:
     return git(root, "mktree", "-z", data=data).decode("ascii").strip()
 
 
-def _entry(mode: str, kind: str, oid: str, name: str) -> bytes:
-    return f"{mode} {kind} {oid}\t".encode("ascii") + os.fsencode(name)
-
-
-def _blob(root: Path, path: Path) -> bytes:
-    oid = git(root, "hash-object", "-w", "--stdin", data=path.read_bytes())
-    mode = "100755" if os.name != "nt" and os.access(path,
-        os.X_OK) else "100644"
-    return _entry(mode, "blob", oid.decode("ascii").strip(), path.name)
-
-
-def _metadata_tree(root: Path, directory: Path, files: list[Path]) -> str:
-    records = []
-    for name in sorted({path.relative_to(directory).parts[
-        0] for path in files}):
-        path = directory / name
-        if path.is_dir():
-            children = [item for item in files if path in item.parents]
-            oid = _metadata_tree(root, path, children)
-            records.append(_entry("040000", "tree", oid, name))
-        else:
-            records.append(_blob(root, path))
-    return _tree(root, records)
-
-
-def snapshot_to_workflow_branch(
-    root: Path, message: str
-) -> tuple[str, bool, list[str]]:
-    """Build metadata trees with plumbing and compare-and-swap the branch."""
-    assert_git_root(root)
-    agents = local_path(root, "AGENTS.md")
-    metadata = local_path(root, ".rtree")
-    if not agents.is_file() or not metadata.is_dir():
-        raise WorkflowError("缺少 AGENTS.md 或 .rtree/，不能创建完整快照。")
-    files = list(files_under(metadata, skip=(".scratch", ".git")))
-    if not files:
-        raise WorkflowError(".rtree/ 没有可快照的元数据文件。")
-    previous = ref_commit(root, WORKFLOW_REF)
-    base = previous or ref_commit(root, "HEAD")
-    if base is None:
-        raise WorkflowError("Git 仓库没有可作为快照基线的提交。")
-    worktrees = _text(root, "worktree", "list", "--porcelain").splitlines()
-    if f"branch {WORKFLOW_REF}" in worktrees:
-        raise WorkflowError(f"{WORKFLOW_BRANCH} 正被检出，拒绝更新其引用。")
-
-    prior_tree = _text(root, "rev-parse", f"{base}^{{tree}}")
-    existing = git(root, "ls-tree", "-z", prior_tree).split(b"\0")
-    records = [
-        record for record in existing
-        if record and record.split(b"\t",
-            1)[1] not in (b"AGENTS.md", b".rtree")
-    ]
-    records.extend([
-        _blob(root, agents),
-        _entry("040000", "tree", _metadata_tree(root,
-            metadata, files), ".rtree"),
-    ])
-    tree = _tree(root, records)
-    names = ["AGENTS.md", *(path.relative_to(root).as_posix(
-        ) for path in files)]
-    if tree == prior_tree and previous:
-        return previous, False, names
-
-    commit = git(
-        root, *_identity_config(root), "-c", "commit.gpgsign=false",
-        "commit-tree", tree, "-p", base, "-F", "-",
-        data=message.encode("utf-8"),
-    ).decode("ascii").strip()
-    git(root, "update-ref", WORKFLOW_REF, commit,
-        previous or "0" * len(commit))
-    return commit, True, names
-
-
-_METADATA_NAMES = ("AGENTS.md", ".rtree")
+def _workflow_metadata_in_tree(root: Path, tree: str) -> list[str]:
+    found: set[str] = set()
+    records = git(
+        root, "ls-tree", "-z", tree, "--",
+        _AGENTS_PATH, _WORKFLOW_METADATA_ROOT,
+    )
+    for record in records.split(b"\0"):
+        if not record:
+            continue
+        info, _, raw_path = record.partition(b"\t")
+        _, kind, oid = info.decode("ascii").split()
+        name = raw_path.decode("utf-8", errors="replace")
+        if name == _WORKFLOW_METADATA_ROOT:
+            found.add(_WORKFLOW_METADATA_ROOT)
+        elif name == _AGENTS_PATH and kind == "blob":
+            blob = git(root, "cat-file", "blob", oid)
+            if has_rtree_block(blob.decode("utf-8", errors="replace")):
+                found.add(_AGENTS_PATH)
+    return [name for name in _METADATA_ORDER if name in found]
 
 
 def tree_contains_workflow_metadata(root: Path, rev: str) -> list[str]:
-    """Return forbidden entries at the root of the given commit or tree."""
+    """Return workflow metadata at the root of the given commit or tree."""
     tree = _text(
         root, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{tree}}",
     )
-    return _metadata_in_tree(root, tree)
-
-
-def _metadata_in_tree(root: Path, tree: str) -> list[str]:
-    entries = git(
-        root, "ls-tree", "-z", "--name-only", tree, "--", *_METADATA_NAMES,
-    ).split(b"\0")
-    return [name for name in _METADATA_NAMES if name.encode("ascii") in entries]
+    return _workflow_metadata_in_tree(root, tree)
 
 
 def _require_complete_history(root: Path) -> None:
     if _text(root, "rev-parse", "--is-shallow-repository") == "true":
-        raise WorkflowError("浅克隆无法校验完整历史，请先补齐 Git 历史。")
+        raise WorkflowError(
+            "Cannot verify full history in a shallow clone; fetch full history first."
+        )
     grafts = _absolute(
         root, _text(root, "rev-parse", "--git-path", "info/grafts"),
     )
     if grafts.exists() or os.environ.get("GIT_GRAFT_FILE"):
-        raise WorkflowError("Git grafts 可能遮蔽祖先，拒绝校验历史。")
+        raise WorkflowError(
+            "Git grafts may hide ancestry; refusing to verify history."
+        )
 
 
 def history_contains_workflow_metadata(root: Path, rev_range: str) -> list[str]:
-    """Return forbidden root entries in any commit in the revision range."""
+    """Return workflow metadata found at the root of commits in a range."""
     _require_complete_history(root)
     trees = _text(
         root, "rev-list", "--format=%T", "--no-commit-header",
@@ -710,6 +762,16 @@ def _resolve_commit(root: Path, rev: str) -> str | None:
     return _checked(result).decode("ascii").strip()
 
 
+def _ref_object(root: Path, ref: str) -> str | None:
+    result = git_result(
+        root, "rev-parse", "--verify", "--quiet", "--end-of-options",
+        f"{ref}^{{object}}",
+    )
+    if result.returncode == 1:
+        return None
+    return _checked(result).decode("ascii").strip()
+
+
 def _is_symbolic_ref(root: Path, ref: str) -> bool:
     result = git_result(root, "symbolic-ref", "--quiet", "--no-recurse", ref)
     if result.returncode == 1:
@@ -720,7 +782,7 @@ def _is_symbolic_ref(root: Path, ref: str) -> bool:
 
 def _direct_branch_commit(root: Path, ref: str) -> str | None:
     if _is_symbolic_ref(root, ref):
-        raise WorkflowError(f"拒绝修改符号引用：{ref}")
+        raise WorkflowError(f"Refusing to modify symbolic reference: {ref}")
     return _resolve_commit(root, ref)
 
 
@@ -735,7 +797,9 @@ def _ref_transaction(root: Path, commands: list[str]) -> None:
 def _worktree_check(root: Path, ref: str) -> None:
     fields = git(root, "worktree", "list", "--porcelain", "-z").split(b"\0")
     if f"branch {ref}".encode("utf-8") in fields:
-        raise WorkflowError(f"{ref} 正被某个工作树检出，拒绝修改引用。")
+        raise WorkflowError(
+            f"{ref} is checked out in a worktree; refusing to modify it."
+        )
 
 
 def _commit_tree(
@@ -753,219 +817,241 @@ def _commit_tree(
 def _require_clean_history(root: Path, commit: str, label: str) -> None:
     paths = history_contains_workflow_metadata(root, commit)
     if paths:
-        raise WorkflowError(f"{label}历史含工作流元数据：{', '.join(paths)}")
+        raise WorkflowError(
+            f"{label} history contains workflow metadata: {', '.join(paths)}."
+        )
 
 
-def init_v2_repo(
-    root: Path, *, base_commit: str | None = None,
+def _validate_branch_name(name: str) -> str:
+    """Validate a short branch name without touching Git."""
+    if (
+        not name
+        or name.startswith("-")
+        or name.startswith("/")
+        or name.startswith("refs/")
+        or name.endswith("/")
+        or name.endswith(".")
+        or "//" in name
+        or name == "@"
+        or _BRANCH_INVALID.search(name) is not None
+    ):
+        raise WorkflowError(f"Invalid branch name: {name!r}.")
+    return name
+
+
+def _validate_publish_branch(name: str) -> str:
+    branch = _validate_branch_name(name)
+    if branch == WORKFLOW_BRANCH:
+        raise WorkflowError(
+            f"The publish branch cannot be the development branch {WORKFLOW_BRANCH!r}."
+        )
+    return branch
+
+
+def _validate_remote_name(name: str) -> str:
+    if (
+        not name
+        or name.startswith("-")
+        or name.startswith("/")
+        or name.endswith("/")
+        or "//" in name
+        or _REMOTE_INVALID.search(name) is not None
+    ):
+        raise WorkflowError(f"Invalid remote name: {name!r}.")
+    return name
+
+
+def publish_branch_name(manifest: dict) -> str:
+    """Return the validated publish branch name declared by a manifest."""
+    branch = manifest.get("publish_branch", DEFAULT_PUBLISH_BRANCH)
+    if not isinstance(branch, str):
+        raise WorkflowError("Manifest field 'publish_branch' must be a string.")
+    return _validate_publish_branch(branch)
+
+
+def publish_ref(manifest: dict) -> str:
+    """Return the full publish branch reference declared by a manifest."""
+    return f"refs/heads/{publish_branch_name(manifest)}"
+
+
+def _detect_publish_branch(root: Path, current: str | None) -> str:
+    """Choose the publish branch for takeover or an existing v3 topology."""
+    workflow_oid = _resolve_commit(root, WORKFLOW_REF)
+    if workflow_oid is not None:
+        try:
+            manifest = committed_manifest(root, workflow_oid)
+        except (ValueError, WorkflowError):
+            manifest = None
+        if isinstance(manifest, dict):
+            declared = manifest.get("publish_branch")
+            if (
+                isinstance(declared, str) and declared
+                and declared != WORKFLOW_BRANCH
+                and _resolve_commit(root, f"refs/heads/{declared}") is not None
+            ):
+                return declared
+    current_candidate = current if current and current != WORKFLOW_BRANCH else None
+    for name in ("main", "master", current_candidate, "repo-publish"):
+        if not name or name == WORKFLOW_BRANCH:
+            continue
+        if _resolve_commit(root, f"refs/heads/{name}") is not None:
+            return name
+    if current_candidate is not None:
+        return current_candidate
+    return DEFAULT_PUBLISH_BRANCH
+
+
+def init_v3_repo(
+    root: Path,
+    *,
+    publish_branch: str | None = None,
+    base_commit: str | None = None,
 ) -> dict[str, object]:
-    """Initialize both v2 branches at the same clean root or takeover base."""
+    """Create or adopt the minimal two-branch topology (workflow + publish)."""
+    result: dict[str, object] = {
+        "ok": False,
+        "base_commit": None,
+        "workflow_commit": None,
+        "publish_commit": None,
+        "publish_branch": None,
+        "changed": False,
+        "switched": False,
+        "current_branch": None,
+        "warning": None,
+    }
     try:
         root = root.resolve()
-        if _discover_git_dir(root) is None:
+        existing = _discover_git_dir(root) is not None
+        if not existing:
             if base_commit is not None:
-                raise WorkflowError(f"无法解析接管基线：{base_commit}")
-            git(root, "init", "--template=", "-b", WORKFLOW_BRANCH)
+                raise WorkflowError(
+                    "Cannot use a base commit when initializing a new repository: "
+                    f"{base_commit!r}."
+                )
+            branch = _validate_publish_branch(
+                publish_branch if publish_branch is not None
+                else DEFAULT_PUBLISH_BRANCH
+            )
+            result["publish_branch"] = branch
+            _checked(git_result(
+                root, "init", "--template=", "-b", WORKFLOW_BRANCH,
+            ))
+            assert_git_root(root)
+            base = _commit_tree(
+                root, _tree(root, []), [], "chore: initial empty commit\n",
+            )
+            _ref_transaction(root, [
+                f"create {WORKFLOW_REF} {base}",
+                f"create refs/heads/{branch} {base}",
+            ])
+            git(root, "symbolic-ref", "HEAD", WORKFLOW_REF)
+            result.update(
+                ok=True,
+                base_commit=base,
+                workflow_commit=base,
+                publish_commit=base,
+                changed=True,
+                switched=True,
+                current_branch=WORKFLOW_BRANCH,
+            )
+            return result
         assert_git_root(root)
-
-        base = None
+        if publish_branch is None:
+            branch = _detect_publish_branch(root, current_branch(root))
+        else:
+            branch = publish_branch
+        branch = _validate_publish_branch(branch)
+        result["publish_branch"] = branch
         if base_commit is not None:
             base = _resolve_commit(root, base_commit)
             if base is None:
-                raise WorkflowError(f"无法解析接管基线：{base_commit}")
+                raise WorkflowError(
+                    f"Cannot resolve takeover base commit: {base_commit!r}."
+                )
         else:
-            for ref in ("refs/heads/main", "refs/heads/master", "HEAD"):
+            base = None
+            for ref in (
+                f"refs/heads/{branch}", "refs/heads/main",
+                "refs/heads/master", "HEAD",
+            ):
                 base = _resolve_commit(root, ref)
                 if base is not None:
                     break
-
-        empty = base is None
-        if empty:
+        empty_base = base is None
+        if empty_base:
             if _text(root, "rev-list", "--all", "--max-count=1"):
-                raise WorkflowError("已有 Git 历史，请显式指定接管基线。")
-            tree = _tree(root, [])
-            base = _commit_tree(root, tree, [], "chore: initial empty commit\n")
+                raise WorkflowError(
+                    "Repository has commits but no base commit could be "
+                    "resolved; pass base_commit explicitly."
+                )
+            base = _commit_tree(
+                root, _tree(root, []), [], "chore: initial empty commit\n",
+            )
         assert base is not None
-        _require_clean_history(root, base, "接管基线")
-
-        commands = []
+        _require_clean_history(root, base, "Takeover base")
+        commands: list[str] = []
         changed = False
-        for ref in (WORKFLOW_REF, PUBLISH_REF):
+        for ref in (WORKFLOW_REF, f"refs/heads/{branch}"):
             current = _direct_branch_commit(root, ref)
-            if current is not None and current != base:
-                raise WorkflowError(f"目标分支已存在且基线不符：{ref}")
             if current is None:
-                if not empty:
-                    _worktree_check(root, ref)
+                _worktree_check(root, ref)
                 commands.append(f"create {ref} {base}")
                 changed = True
-            else:
-                commands.append(f"verify {ref} {base}")
-        _ref_transaction(root, commands)
-        if empty:
+        if commands:
+            _ref_transaction(root, commands)
+        switched = False
+        warning: str | None = None
+        if empty_base:
             git(root, "symbolic-ref", "HEAD", WORKFLOW_REF)
-        return {
-            "ok": True,
-            "base_commit": base,
-            "workflow_commit": base,
-            "publish_commit": base,
-            "changed": changed,
-        }
+            switched = True
+            changed = True
+        elif current_branch(root) != WORKFLOW_BRANCH:
+            changes = worktree_changes(root)
+            if changes:
+                dirty = sorted({change["path"] for change in changes})
+                shown = ", ".join(dirty[:5])
+                warning = (
+                    f"Working tree has {len(dirty)} uncommitted change(s) "
+                    f"({shown}); staying on the current branch. Commit or stash "
+                    "them, then switch with: "
+                    f"git checkout {WORKFLOW_BRANCH}"
+                )
+            else:
+                _checked(git_result(root, "checkout", "--quiet", WORKFLOW_BRANCH))
+                switched = True
+                changed = True
+        result.update(
+            ok=True,
+            base_commit=base,
+            workflow_commit=_resolve_commit(root, WORKFLOW_REF),
+            publish_commit=_resolve_commit(root, f"refs/heads/{branch}"),
+            changed=changed,
+            switched=switched,
+            current_branch=current_branch(root),
+            warning=warning,
+        )
+        return result
     except (OSError, ValueError, WorkflowError) as exc:
-        return {"ok": False, "error": str(exc)}
+        result["error"] = str(exc)
+        return result
 
 
-def _git_with_env(
-    root: Path,
-    args: list[str],
-    extra_env: dict[str, str],
-    *,
-    data: bytes | None = None,
-) -> subprocess.CompletedProcess[bytes]:
-    """Run Git with a bounded set of extra environment variables."""
-    env = os.environ.copy()
-    for key in _GIT_OVERRIDES:
-        env.pop(key, None)
-    env.update(extra_env)
-    env.update(LC_ALL="C", GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1")
-    try:
-        return subprocess.run(
-            ["git", "-C", str(root), "-c", "core.fsmonitor=false", *args],
-            input=data,
-            stdin=subprocess.DEVNULL if data is None else None,
-            capture_output=True,
-            env=env,
-            check=False,
-        )
-    except OSError as exc:
-        raise WorkflowError(f"无法运行 Git：{exc}") from exc
-
-
-def _git_with_index(
-    root: Path, index: Path, *args: str,
-) -> bytes:
-    result = _git_with_env(root, list(args), {"GIT_INDEX_FILE": str(index)})
-    return _checked(result)
-
-
-def _is_abandoned_archive_ref(ref: str) -> bool:
-    """Recognize the complete reserved path for a new abandoned archive."""
-    return re.fullmatch(
-        r"refs/tags/archive/abandoned/(?:feat|fix|refactor)/"
-        r"[^/]+(?:/[^/]+)*/(?:[0-9a-f]{40}|[0-9a-f]{64})",
-        ref,
-    ) is not None
-
-
-def _tag_chain_has_archive_marker(root: Path, oid: str) -> bool:
-    """Find an archive kind marker in a tag chain without trusting its schema."""
-    seen: set[str] = set()
-    while _text(root, "cat-file", "-t", oid) == "tag":
-        if oid in seen:
-            raise WorkflowError("附注 Tag 链存在循环，无法审查发布来源。")
-        seen.add(oid)
-        headers, separator, message = git(root, "cat-file", "tag", oid).partition(
-            b"\n\n"
-        )
-        if not separator:
-            raise WorkflowError("附注 Tag 对象不完整，无法审查发布来源。")
-        try:
-            marker, _ = json.JSONDecoder().raw_decode(
-                message.decode("utf-8", errors="replace").lstrip()
-            )
-        except (ValueError, RecursionError):
-            # A damaged JSON document must not erase an explicit archive identity.
-            if re.search(rb'"kind"\s*:\s*"rtree\.branch-archive"', message):
-                return True
-            marker = None
-        if (
-            isinstance(marker, dict)
-            and marker.get("kind") == "rtree.branch-archive"
-        ):
-            return True
-        target = headers.split(b"\n", 1)[0].removeprefix(b"object ")
-        if re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", target) is None:
-            raise WorkflowError("附注 Tag 目标无效，无法审查发布来源。")
-        oid = target.decode("ascii")
-    return False
-
-
-def _reject_abandoned_publish_input(root: Path, revision: str, label: str) -> None:
-    """Reject archive provenance before peeling a publication input to a commit."""
-    # Also inspect the original tag when callers explicitly request ^{commit}.
-    anchor = re.split(r"[\^~:]", revision, maxsplit=1)[0]
-    prefixes = (
-        f"refs/tags/{ARCHIVE_TAG_PREFIX}abandoned/",
-        f"{ARCHIVE_TAG_PREFIX}abandoned/",
-        "refs/archive/abandoned/",
-    )
-    if anchor.startswith(prefixes):
-        raise WorkflowError(f"{label}为废弃归档引用，禁止用于发布：{revision}")
-    symbolic = git_result(
-        root, "rev-parse", "--quiet", "--verify", "--symbolic-full-name",
-        "--end-of-options", anchor,
-    )
-    if symbolic.returncode not in (0, 1):
-        _checked(symbolic)
-    if symbolic.stdout.decode("utf-8").strip().startswith(prefixes):
-        raise WorkflowError(f"{label}为废弃归档引用，禁止用于发布：{revision}")
-    original = git_result(
-        root, "rev-parse", "--quiet", "--verify", "--end-of-options",
-        f"{anchor}^{{object}}",
-    )
-    if original.returncode == 1:
-        return
-    oid = _checked(original).decode("ascii").strip()
-    if _tag_chain_has_archive_marker(root, oid):
-        raise WorkflowError(f"{label}含废弃归档附注对象，禁止用于发布。")
-
-
-def _source_commit(root: Path, source: str | None, workflow: str) -> str:
-    if source is None:
-        return workflow
-    _reject_abandoned_publish_input(root, source, "发布来源")
-    resolved = _resolve_commit(root, source)
-    if resolved is None:
-        raise WorkflowError(f"无法解析发布来源：{source}")
-    if git_result(
-        root, "merge-base", "--is-ancestor", resolved, workflow,
-    ).returncode == 0:
-        return resolved
-    hotfix_refs = _text(
-        root, "for-each-ref", "--format=%(refname)", "refs/heads/hotfix/",
-    ).splitlines()
-    for ref in hotfix_refs:
-        tip = _resolve_commit(root, ref)
-        if tip is not None and git_result(
-            root, "merge-base", "--is-ancestor", resolved, tip,
-        ).returncode == 0:
-            return resolved
-    raise WorkflowError("发布来源必须是 rtree-workflow 的祖先或 hotfix/* 提交。")
-
-
-def _tree_oid(root: Path, commit: str) -> str:
-    return _text(root, "rev-parse", "--verify", f"{commit}^{{tree}}")
-
-
-def _remove_metadata_from_index(root: Path, index: Path) -> None:
-    for path in _METADATA_NAMES:
-        _git_with_index(
-            root, index, "update-index", "--force-remove", "--", path,
-        )
-    _git_with_index(
-        root, index, "rm", "--cached", "--force", "-r", "--ignore-unmatch", "--",
-        *_METADATA_NAMES,
-    )
-
-
-def projected_paths(paths: Iterable[str]) -> list[str]:
-    """Exclude only the workflow metadata reserved by the v2 model."""
-    return [path for path in paths if path.split("/", 1)[0] not in _METADATA_NAMES]
+def record_local_python(root: Path, executable: str | None = None) -> str:
+    """Store the Python interpreter path in local Git config for hooks."""
+    root = root.resolve()
+    assert_git_root(root)
+    value = (executable if executable is not None else sys.executable).strip()
+    if not value:
+        raise WorkflowError("Executable path for rtree.python must not be empty.")
+    if os.path.isabs(value):
+        value = Path(value).as_posix()
+    git(root, "config", "--local", PYTHON_CONFIG_KEY, value)
+    return value
 
 
 def tree_entries(root: Path, oid: str) -> dict[str, tuple[str, str, str]]:
     """Map each Git leaf to its mode, type, and object ID."""
-    result = {}
+    result: dict[str, tuple[str, str, str]] = {}
     for record in git(root, "ls-tree", "-r", "-z", oid, "--").split(b"\0"):
         if record:
             info, path = record.split(b"\t", 1)
@@ -982,9 +1068,24 @@ def _is_ancestor(root: Path, ancestor: str, tip: str) -> bool:
     return True
 
 
-def public_tip(root: Path) -> str | None:
-    """Resolve the direct local publication ref."""
-    return _direct_branch_commit(root, PUBLISH_REF)
+def projected_paths(paths: Iterable[str]) -> list[str]:
+    """Exclude only the .rtree/ workflow directory from public path lists."""
+    return [
+        path for path in paths
+        if _path_root(path) != _WORKFLOW_METADATA_ROOT
+    ]
+
+
+def public_tip(root: Path, manifest: dict | None = None) -> str | None:
+    """Resolve the publish branch tip for a manifest or the workflow tip."""
+    if manifest is None:
+        workflow_oid = _resolve_commit(root, WORKFLOW_REF)
+        if workflow_oid is None:
+            return None
+        manifest = committed_manifest(root, workflow_oid)
+        if manifest is None:
+            return None
+    return _direct_branch_commit(root, publish_ref(manifest))
 
 
 def public_history_baseline(
@@ -1003,44 +1104,31 @@ def public_history_baseline(
     )
 
 
-def _audit_tree_entries(
-    entries: dict[str, tuple[str, str, str]], root_names: set[str], manifest: dict,
-    *, historical_exemption: bool = False, project_tree: bool = False,
-) -> list[dict]:
-    """Apply the same path, root-entry and metadata rules to either reader."""
-    paths = set(projected_paths(entries) if project_tree else entries)
-    forbidden = manifest["workspace_hygiene"]["forbidden_root_entries"]
-    if forbidden:
-        occupied = {path.split("/", 1)[0] for path in paths}
-        paths.update((root_names & set(forbidden)) - occupied)
-        if project_tree:
-            paths = set(projected_paths(paths))
-    violations = audit_paths(
-        manifest, sorted(paths), historical_exemption=historical_exemption,
-    )
-    if not project_tree:
-        violations.extend(metadata_violations(
-            name for name in _METADATA_NAMES if name in root_names
-        ))
-    return violations
-
-
 def audit_tree(
     root: Path, manifest: dict, oid: str, *, historical_exemption: bool = False,
     project_tree: bool = False,
 ) -> list[dict]:
-    """Audit every leaf and detect forbidden empty root trees."""
+    """Audit every leaf and detect forbidden or metadata root entries."""
     entries = tree_entries(root, oid)
-    root_names: set[str] = set()
-    forbidden = manifest["workspace_hygiene"]["forbidden_root_entries"]
-    if forbidden or not project_tree:
-        root_entries = git(
+    root_names = {
+        name.decode("utf-8")
+        for name in git(
             root, "ls-tree", "-z", "--name-only", oid, "--",
         ).split(b"\0")
-        root_names = {name.decode("utf-8") for name in root_entries if name}
+        if name
+    }
+    agents_state = "absent"
+    agents = entries.get(_AGENTS_PATH)
+    if agents is not None and agents[1] == "blob":
+        blob = git(root, "cat-file", "blob", agents[2])
+        agents_state, _ = _agents_state_from_blob(
+            blob, project_tree=project_tree,
+        )
     return _audit_tree_entries(
         entries, root_names, manifest,
-        historical_exemption=historical_exemption, project_tree=project_tree,
+        historical_exemption=historical_exemption,
+        project_tree=project_tree,
+        agents_state=agents_state,
     )
 
 
@@ -1073,32 +1161,22 @@ def _audit_history_ranges(
     return violations
 
 
-def metadata_violations(paths: Iterable[str]) -> list[dict]:
-    return [
-        {
-            "path": path,
-            "rule": "workflow_metadata",
-            "reason": "含工作流元数据",
-            "kind": "metadata",
-        }
-        for path in sorted(paths)
-    ]
-
-
 def _unique_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result = {}
+    result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
-            raise WorkflowError(f"清单包含重复字段：{key}")
+            raise WorkflowError(f"Manifest contains duplicate field: {key}")
         result[key] = value
     return result
 
 
 def decode_manifest(data: bytes) -> dict:
     """Read the same unambiguous JSON object from Git or disk."""
-    manifest = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique_json_keys)
+    manifest = json.loads(
+        data.decode("utf-8-sig"), object_pairs_hook=_unique_json_keys,
+    )
     if not isinstance(manifest, dict):
-        raise WorkflowError("清单必须是 JSON 对象。")
+        raise WorkflowError("Manifest must be a JSON object.")
     return manifest
 
 
@@ -1108,7 +1186,9 @@ def committed_manifest(root: Path, commit: str) -> dict | None:
     if not record:
         return None
     if not record.startswith((b"100644 blob ", b"100755 blob ")):
-        raise WorkflowError(f"已提交的清单不是普通文件：{MANIFEST_PATH}")
+        raise WorkflowError(
+            f"Committed manifest is not a regular file: {MANIFEST_PATH}"
+        )
     oid = record.split(b"\t", 1)[0].decode("ascii").split()[2]
     return decode_manifest(git(root, "cat-file", "blob", oid))
 
@@ -1119,28 +1199,157 @@ def publish_manifest(root: Path, workflow_oid: str) -> dict:
         manifest = committed_manifest(root, workflow_oid)
         if manifest is None:
             raise WorkflowError(
-                f"研发主线缺少已提交的 {MANIFEST_PATH}，请运行 rtree_upgrade 并提交。"
+                f"The development branch lacks a committed {MANIFEST_PATH}; "
+                "run 'rtree setup' and commit .rtree/ first."
             )
         validate_manifest(manifest)
     except (ValueError, WorkflowError) as exc:
-        raise WorkflowError(f"研发主线的发布策略无效：{exc}") from exc
-    if manifest.get("git_model") != GIT_MODEL_V2:
-        raise WorkflowError("请先升级至 v2 并提交研发主线发布策略。")
+        raise WorkflowError(
+            f"Invalid publish policy on the development branch: {exc}"
+        ) from exc
+    if manifest.get("git_model") != GIT_MODEL_V3:
+        raise WorkflowError(
+            "The committed manifest is not a v3 manifest; run 'rtree setup' "
+            "to migrate it."
+        )
+    publish_branch_name(manifest)
     return manifest
+
+
+def _is_abandoned_archive_ref(ref: str) -> bool:
+    """Recognize the complete reserved path for a new abandoned archive."""
+    return re.fullmatch(
+        r"refs/tags/archive/abandoned/(?:feat|fix|refactor)/"
+        r"[^/]+(?:/[^/]+)*/(?:[0-9a-f]{40}|[0-9a-f]{64})",
+        ref,
+    ) is not None
+
+
+def _tag_chain_has_archive_marker(root: Path, oid: str) -> bool:
+    """Find an archive kind marker in a tag chain without trusting its schema."""
+    seen: set[str] = set()
+    while _text(root, "cat-file", "-t", oid) == "tag":
+        if oid in seen:
+            raise WorkflowError(
+                "Annotated tag chain contains a cycle; cannot verify "
+                "publish provenance."
+            )
+        seen.add(oid)
+        headers, separator, message = git(root, "cat-file", "tag", oid).partition(
+            b"\n\n"
+        )
+        if not separator:
+            raise WorkflowError(
+                "Annotated tag object is incomplete; cannot verify publish provenance."
+            )
+        try:
+            marker, _ = json.JSONDecoder().raw_decode(
+                message.decode("utf-8", errors="replace").lstrip()
+            )
+        except (ValueError, RecursionError):
+            # A damaged JSON document must not erase an explicit archive identity.
+            if re.search(rb'"kind"\s*:\s*"rtree\.branch-archive"', message):
+                return True
+            marker = None
+        if (
+            isinstance(marker, dict)
+            and marker.get("kind") == "rtree.branch-archive"
+        ):
+            return True
+        target = headers.split(b"\n", 1)[0].removeprefix(b"object ")
+        if re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", target) is None:
+            raise WorkflowError(
+                "Annotated tag target is invalid; cannot verify publish provenance."
+            )
+        oid = target.decode("ascii")
+    return False
+
+
+def _reject_abandoned_publish_input(
+    root: Path, revision: str, label: str,
+) -> None:
+    """Reject archive provenance before peeling a publication input to a commit."""
+    # Also inspect the original tag when callers explicitly request ^{commit}.
+    anchor = re.split(r"[\^~:]", revision, maxsplit=1)[0]
+    prefixes = (
+        f"refs/tags/{ARCHIVE_TAG_PREFIX}abandoned/",
+        f"{ARCHIVE_TAG_PREFIX}abandoned/",
+        "refs/archive/abandoned/",
+    )
+    if anchor.startswith(prefixes):
+        raise WorkflowError(
+            f"{label} is an abandoned archive ref and cannot be used for "
+            f"publishing: {revision}."
+        )
+    symbolic = git_result(
+        root, "rev-parse", "--quiet", "--verify", "--symbolic-full-name",
+        "--end-of-options", anchor,
+    )
+    if symbolic.returncode not in (0, 1):
+        _checked(symbolic)
+    if symbolic.stdout.decode("utf-8").strip().startswith(prefixes):
+        raise WorkflowError(
+            f"{label} is an abandoned archive ref and cannot be used for "
+            f"publishing: {revision}."
+        )
+    original = git_result(
+        root, "rev-parse", "--quiet", "--verify", "--end-of-options",
+        f"{anchor}^{{object}}",
+    )
+    if original.returncode == 1:
+        return
+    oid = _checked(original).decode("ascii").strip()
+    if _tag_chain_has_archive_marker(root, oid):
+        raise WorkflowError(
+            f"{label} contains an abandoned archive tag object and cannot be "
+            "used for publishing."
+        )
+
+
+def _source_commit(root: Path, source: str | None, workflow: str) -> str:
+    if source is None:
+        return workflow
+    _reject_abandoned_publish_input(root, source, "Publish source")
+    resolved = _resolve_commit(root, source)
+    if resolved is None:
+        raise WorkflowError(f"Cannot resolve publish source: {source!r}.")
+    if git_result(
+        root, "merge-base", "--is-ancestor", resolved, workflow,
+    ).returncode == 0:
+        return resolved
+    hotfix_refs = _text(
+        root, "for-each-ref", "--format=%(refname)", "refs/heads/hotfix/",
+    ).splitlines()
+    for ref in hotfix_refs:
+        tip = _resolve_commit(root, ref)
+        if tip is not None and git_result(
+            root, "merge-base", "--is-ancestor", resolved, tip,
+        ).returncode == 0:
+            return resolved
+    raise WorkflowError(
+        "Publish source must be an ancestor of rtree-workflow or a commit "
+        "on a hotfix/* branch."
+    )
+
+
+def _tree_oid(root: Path, commit: str) -> str:
+    return _text(root, "rev-parse", "--verify", f"{commit}^{{tree}}")
 
 
 def _version_tags(root: Path, version: str) -> list[str]:
     if _VERSION_PATTERN.fullmatch(version) is None:
-        raise WorkflowError(f"版本号格式无效：{version}")
-    tags = [version, f"{RELEASE_BASE_TAG_PREFIX}{version}"]
-    for tag in tags:
-        if _resolve_commit(root, f"refs/tags/{tag}") is not None:
-            raise WorkflowError(f"Tag 已存在，拒绝覆盖：{tag}")
-    return tags
+        raise WorkflowError(
+            f"Invalid version tag: {version!r}; expected format vX.Y.Z."
+        )
+    if _ref_object(root, f"refs/tags/{version}") is not None:
+        raise WorkflowError(
+            f"Tag already exists; refusing to overwrite: {version}"
+        )
+    return [version]
 
 
 def _format_publish_message(message: str, source_oid: str) -> str:
-    """规范化换行与首尾空白，并在末尾追加一次 Rtree-Source trailer。"""
+    """Normalize whitespace and append the Rtree-Source trailer once."""
     cleaned = message.replace("\r\n", "\n").replace("\r", "\n").strip()
     trailer = f"{RTREE_SOURCE_TRAILER}: {source_oid}"
     non_empty_lines = [line for line in cleaned.split("\n") if line.strip()]
@@ -1150,18 +1359,18 @@ def _format_publish_message(message: str, source_oid: str) -> str:
 
 
 def _publish_message_warnings(cleaned: str) -> list[str]:
-    """对公开提交消息正文做非阻塞的格式与内部词卫生检查。"""
+    """Warn about public commit message style and internal vocabulary."""
     warnings: list[str] = []
     first_line = cleaned.split("\n", 1)[0] if cleaned else ""
     if len(first_line) > 72:
         warnings.append(
-            f"首行长度为 {len(first_line)} 字符，超过 72 字符，"
-            "在 GitHub 提交列表中可能折行或截断。"
+            f"First line is {len(first_line)} characters long (> 72); it may "
+            "wrap or be truncated in GitHub commit lists."
         )
     if _CONVENTIONAL_SUBJECT.match(first_line) is None:
         warnings.append(
-            "首行不符合 Conventional Commits 格式，建议使用语义化前缀"
-            "（如 feat:、fix:、bugfix:、docs: 等）。"
+            "First line does not follow Conventional Commits format; consider "
+            "a semantic prefix such as feat:, fix:, bugfix:, or docs:."
         )
     lowered = cleaned.lower()
     matched = [
@@ -1169,8 +1378,8 @@ def _publish_message_warnings(cleaned: str) -> list[str]:
     ]
     if matched:
         warnings.append(
-            f"消息包含内部元数据词（{', '.join(matched)}），"
-            "请勿在公开提交信息中泄露内部研发元数据。"
+            f"Message contains internal metadata terms ({", ".join(matched)}); "
+            "avoid leaking internal development metadata in public commit messages."
         )
     return warnings
 
@@ -1178,7 +1387,7 @@ def _publish_message_warnings(cleaned: str) -> list[str]:
 def _pending_commits(
     root: Path, manifest: dict, previous: str, source_oid: str,
 ) -> list[dict[str, str]]:
-    """提取上次发布来源之后至少含一个公开非拒绝路径的提交线索。"""
+    """List development commits with public changes since the last publish."""
     try:
         body = git(
             root, "log", "-1", "--format=%B", previous,
@@ -1229,6 +1438,35 @@ def _pending_commits(
         return []
 
 
+def _project_public_tree(
+    root: Path,
+    entries: dict[str, tuple[str, str, str]],
+    reader: _TreeBatch,
+) -> tuple[dict[str, tuple[str, str, str]], str]:
+    """Remove .rtree/ and strip the managed block from root AGENTS.md."""
+    public = {
+        path: entry for path, entry in entries.items()
+        if _path_root(path) != _WORKFLOW_METADATA_ROOT
+    }
+    agents = public.get(_AGENTS_PATH)
+    if agents is None or agents[1] != "blob":
+        return public, "absent"
+    blob = reader.blobs([agents[2]])[agents[2]]
+    state, sanitized = _agents_state_from_blob(blob, project_tree=True)
+    if state == "omitted":
+        del public[_AGENTS_PATH]
+    elif state == "sanitized":
+        if sanitized is None:
+            raise WorkflowError(
+                "Sanitized AGENTS.md content is unexpectedly missing."
+            )
+        oid = git(
+            root, "hash-object", "-w", "--stdin", data=sanitized,
+        ).decode("ascii").strip()
+        public[_AGENTS_PATH] = (agents[0], "blob", oid)
+    return public, state
+
+
 def publish_clean_tree(
     root: Path,
     *,
@@ -1238,13 +1476,15 @@ def publish_clean_tree(
     strategy: str = "ff_only",
     dry_run: bool = False,
     message: str | None = None,
+    allow_dirty: bool = False,
 ) -> dict[str, object]:
-    """Publish a metadata-free tree without changing checkout or real index."""
+    """Publish a clean public commit from a development source commit."""
     result: dict[str, object] = {
         "ok": False,
         "source_commit": "",
         "previous_publish": None,
         "publish_commit": None,
+        "publish_branch": None,
         "tree": "",
         "parents": [],
         "changed": False,
@@ -1254,6 +1494,9 @@ def publish_clean_tree(
         "message": None,
         "message_warnings": [],
         "pending_commits": [],
+        "dirty_files": [],
+        "warnings": [],
+        "tips": [],
     }
     try:
         cleaned_message: str | None = None
@@ -1262,62 +1505,104 @@ def publish_clean_tree(
                 message.replace("\r\n", "\n").replace("\r", "\n").strip()
             )
             if not cleaned_message:
-                raise WorkflowError("发布提交消息不能为空。")
+                raise WorkflowError("The publish commit message must not be empty.")
         elif not dry_run:
             raise WorkflowError(
-                "正式发布必须提供非空提交消息（message）；"
-                "可先执行 dry_run=true 获取待发布变更线索。"
+                "A formal publish requires a non-empty commit message (message); "
+                "run with dry_run=True first to inspect pending changes."
             )
         if strategy not in ("ff_only", "allow_clean_merge"):
-            raise WorkflowError(f"不支持的发布策略：{strategy}")
+            raise WorkflowError(f"Unsupported publish strategy: {strategy!r}.")
         assert_git_root(root)
-        _worktree_check(root, PUBLISH_REF)
-        _require_complete_history(root)
         workflow_oid = _direct_branch_commit(root, WORKFLOW_REF)
         if workflow_oid is None:
-            raise WorkflowError(f"缺少可信策略来源：{WORKFLOW_REF}")
+            raise WorkflowError(
+                f"Missing development branch {WORKFLOW_REF}; run 'rtree setup'."
+            )
+        _require_complete_history(root)
         manifest = publish_manifest(root, workflow_oid)
+        branch = publish_branch_name(manifest)
+        publish_ref_name = f"refs/heads/{branch}"
+        result["publish_branch"] = branch
+        if not manifest["publish_policy"]["deny_paths"]:
+            result["tips"].append(
+                "publish_policy.deny_paths is empty; configure it in "
+                ".rtree/.manifest.json if you want to exclude internal paths "
+                "from public releases."
+            )
+        _worktree_check(root, publish_ref_name)
+        changes = worktree_changes(root)
+        dirty = sorted({change["path"] for change in changes})
+        result["dirty_files"] = dirty
+        if dirty and not allow_dirty:
+            shown = ", ".join(dirty[:10])
+            extra = f" (and {len(dirty) - 10} more)" if len(dirty) > 10 else ""
+            raise WorkflowError(
+                f"Working tree has uncommitted changes ({len(dirty)}): "
+                f"{shown}{extra}. Commit them first, or pass allow_dirty=True "
+                "to publish committed content anyway."
+            )
+        if dirty:
+            result["warnings"].append(
+                f"Working tree has {len(dirty)} uncommitted change(s); "
+                "allow_dirty=True skipped them and only committed content was "
+                "published."
+            )
         source_oid = _source_commit(root, source, workflow_oid)
-        previous = public_tip(root)
-        baseline = public_history_baseline(root, manifest, previous)
+        previous = public_tip(root, manifest)
         if previous is None:
-            raise WorkflowError(f"请先升级至 v2 并建立 {PUBLISH_BRANCH} 分支。")
+            raise WorkflowError(
+                f"Publish branch '{branch}' does not exist; run 'rtree setup' "
+                "to initialize the two-branch topology."
+            )
+        baseline = public_history_baseline(root, manifest, previous)
         result["source_commit"] = source_oid
         result["previous_publish"] = previous
         tags = _version_tags(root, version) if version else []
         if upstream_commit is not None:
-            _reject_abandoned_publish_input(root, upstream_commit, "上游提交")
+            _reject_abandoned_publish_input(
+                root, upstream_commit, "Upstream commit",
+            )
             upstream_oid = _resolve_commit(root, upstream_commit)
             if upstream_oid is None:
-                raise WorkflowError(f"无法解析上游提交：{upstream_commit}")
+                raise WorkflowError(
+                    f"Cannot resolve upstream commit: {upstream_commit!r}."
+                )
         else:
             upstream_oid = None
-
         if strategy == "ff_only" and upstream_oid is not None and previous is not None:
             if git_result(
                 root, "merge-base", "--is-ancestor", previous, upstream_oid,
             ).returncode and git_result(
                 root, "merge-base", "--is-ancestor", upstream_oid, previous,
             ).returncode:
-                raise WorkflowError("上游提交与当前发布分支分叉，ff_only 拒绝发布。")
+                raise WorkflowError(
+                    "Upstream commit diverged from the current publish branch; "
+                    "ff_only refuses to publish."
+                )
         parents: list[str] = [previous] if previous else []
         if strategy == "allow_clean_merge" and upstream_oid is not None:
             if git_result(
                 root, "merge-base", "--is-ancestor", upstream_oid, source_oid,
             ).returncode:
-                raise WorkflowError("上游提交未被研发来源吸收，拒绝纯净合并。")
+                raise WorkflowError(
+                    "Upstream commit is not absorbed by the development source; "
+                    "refusing a clean merge."
+                )
             if upstream_oid not in parents:
                 parents.append(upstream_oid)
         result["parents"] = parents
+        reader = _TreeBatch(root)
         candidate = tree_entries(root, source_oid)
-        public = projected_paths(candidate)
-        prior = tree_entries(root, previous)
+        public, agents_state = _project_public_tree(root, candidate, reader)
+        public_paths = sorted(public)
         violations = [
             {**item, "scope": "source"}
             for item in audit_tree(root, manifest, source_oid, project_tree=True)
         ]
         violations.extend(
-            {**item, "scope": "workspace_root"} for item in scan_root(root, manifest)
+            {**item, "scope": "workspace_root"}
+            for item in scan_root(root, manifest)
         )
         for parent in parents:
             if baseline is not None and parent != previous:
@@ -1331,19 +1616,40 @@ def publish_clean_tree(
                 {**item, "scope": "public_history", "parent": parent}
                 for item in history
             )
-        public_set = set(public)
+        md_oids = {
+            path: entry[2]
+            for path, entry in public.items()
+            if path.lower().endswith(".md") and entry[1] == "blob"
+        }
+        md_blobs = reader.blobs(md_oids.values())
+        public_md_files = {
+            path: md_blobs[oid] for path, oid in md_oids.items()
+        }
+        for source_path, line, target in public_broken_links(
+            public_md_files, public_paths,
+        ):
+            violations.append({
+                "path": source_path,
+                "rule": "public_dead_link",
+                "reason": (
+                    f"Broken relative Markdown link at line {line}: {target}"
+                ),
+                "scope": "public_dead_link",
+            })
+        prior = tree_entries(root, previous)
+        public_set = set(public_paths)
         delta = {
             "added": sorted(public_set - prior.keys()),
             "deleted": sorted(prior.keys() - public_set),
             "modified": sorted(
                 path for path in public_set & prior.keys()
-                if candidate[path] != prior[path]
+                if public[path] != prior[path]
             ),
         }
         result["audit"] = {
             "policy_commit": workflow_oid,
-            "paths": sorted(public),
-            "file_count": len(public),
+            "paths": public_paths,
+            "file_count": len(public_paths),
             "diff": delta,
             "violations": violations,
         }
@@ -1354,18 +1660,39 @@ def publish_clean_tree(
                 f"{item['scope']} {item['path']}: {item['reason']}"
                 for item in violations
             )
-            raise WorkflowError(f"发布准入失败：{details}")
-
+            raise WorkflowError(f"Publish admission failed: {details}")
         with tempfile.TemporaryDirectory(prefix="rtree-index-") as temporary:
             index = Path(temporary) / "index"
             _git_with_index(root, index, "read-tree", source_oid)
-            _remove_metadata_from_index(root, index)
-            tree = _git_with_index(root, index, "write-tree").decode("ascii").strip()
+            _git_with_index(
+                root, index, "rm", "--cached", "--force", "-r",
+                "--ignore-unmatch", "--", _WORKFLOW_METADATA_ROOT,
+            )
+            if agents_state == "omitted":
+                _git_with_index(
+                    root, index, "rm", "--cached", "--force",
+                    "--ignore-unmatch", "--", _AGENTS_PATH,
+                )
+            elif agents_state == "sanitized":
+                mode, _, agents_oid = public[_AGENTS_PATH]
+                _git_with_index(
+                    root, index, "update-index", "--add", "--cacheinfo",
+                    f"{mode},{agents_oid},{_AGENTS_PATH}",
+                )
+            tree = _git_with_index(root, index, "write-tree").decode(
+                "ascii"
+            ).strip()
         result["tree"] = tree
-        if tree_entries(root, tree) != {path: candidate[path] for path in public}:
-            raise WorkflowError("生成的发布树与已审计的文件投影不一致。")
-        if _metadata_in_tree(root, tree):
-            raise WorkflowError("生成的发布树含工作流元数据。")
+        if tree_entries(root, tree) != public:
+            raise WorkflowError(
+                "Generated publish tree does not match the audited public projection."
+            )
+        leaked = _workflow_metadata_in_tree(root, tree)
+        if leaked:
+            raise WorkflowError(
+                "Generated publish tree still contains workflow metadata: "
+                f"{', '.join(leaked)}."
+            )
         result["pending_commits"] = _pending_commits(
             root, manifest, previous, source_oid,
         )
@@ -1392,7 +1719,6 @@ def publish_clean_tree(
                     message=None,
                 )
             return result
-
         warnings = _publish_message_warnings(cleaned_message)
         final_message = _format_publish_message(cleaned_message, source_oid)
         result["message"] = final_message
@@ -1411,13 +1737,10 @@ def publish_clean_tree(
         if not dry_run:
             commands = [
                 f"verify {WORKFLOW_REF} {workflow_oid}",
-                f"update {PUBLISH_REF} {commit} {previous}",
+                f"update {publish_ref_name} {commit} {previous}",
             ]
             if version:
-                commands.extend([
-                    f"create refs/tags/{version} {commit}",
-                    f"create refs/tags/{RELEASE_BASE_TAG_PREFIX}{version} {source_oid}",
-                ])
+                commands.append(f"create refs/tags/{version} {commit}")
             _ref_transaction(root, commands)
         result["ok"] = True
         return result
@@ -1426,64 +1749,153 @@ def publish_clean_tree(
         return result
 
 
-def archive_branch(
+def _resolve_version_tag(root: Path, version: str, publish_tip: str) -> str:
+    """Verify a version tag exists and points into the publish history."""
+    if _VERSION_PATTERN.fullmatch(version) is None:
+        raise WorkflowError(
+            f"Invalid version tag: {version!r}; expected format vX.Y.Z."
+        )
+    tag_ref = f"refs/tags/{version}"
+    _reject_abandoned_publish_input(root, tag_ref, "Version tag")
+    if _ref_object(root, tag_ref) is None:
+        raise WorkflowError(
+            f"Version tag '{version}' does not exist; run "
+            f"'rtree publish --version {version}' first."
+        )
+    tag_commit = _resolve_commit(root, tag_ref)
+    if tag_commit is None:
+        raise WorkflowError(
+            f"Version tag '{version}' does not resolve to a commit."
+        )
+    if not _is_ancestor(root, tag_commit, publish_tip):
+        raise WorkflowError(
+            f"Version tag '{version}' does not point into the history of "
+            "the publish branch; refusing to push."
+        )
+    return tag_commit
+
+
+def safe_push(
     root: Path,
     *,
-    branch: str,
-    merge_commit: str,
-    confirmed: bool = False,
+    remote: str = "origin",
+    remote_branch: str | None = None,
+    version: str | None = None,
+    dry_run: bool = False,
 ) -> dict[str, object]:
-    """Archive an integrated topic branch and delete it in one ref transaction."""
+    """Push only the publish branch and an optional version tag to a remote."""
     result: dict[str, object] = {
         "ok": False,
-        "branch": branch,
-        "branch_commit": "",
-        "merge_commit": "",
-        "tag": f"{ARCHIVE_TAG_PREFIX}{branch}",
+        "remote": remote,
+        "remote_branch": None,
+        "publish_branch": None,
+        "refspecs": [],
+        "version": version,
+        "dry_run": dry_run,
+        "pushed": False,
+        "output": "",
     }
-    if not confirmed:
-        result["needs_confirmation"] = True
-        result["error"] = "归档分支需要 confirmed=True。"
-        return result
     try:
-        if branch in _PROTECTED_BRANCHES or branch.startswith("refs/"):
-            raise WorkflowError(f"禁止归档受保护分支：{branch}")
-        if ".." in branch or branch.endswith("/"):
-            raise WorkflowError(f"分支名无效：{branch}")
-        ref = f"refs/heads/{branch}"
-        branch_oid = _direct_branch_commit(root, ref)
-        if branch_oid is None:
-            raise WorkflowError(f"分支不存在：{branch}")
-        merge_oid = _resolve_commit(root, merge_commit)
-        if merge_oid is None:
-            raise WorkflowError(f"无法解析合并提交：{merge_commit}")
-        _worktree_check(root, ref)
-        workflow_oid = _resolve_commit(root, WORKFLOW_REF)
+        root = root.resolve()
+        assert_git_root(root)
+        _validate_remote_name(remote)
+        configured = git_result(root, "remote", "get-url", remote)
+        if configured.returncode:
+            detail = configured.stderr.decode("utf-8", errors="replace").strip()
+            suffix = f" ({detail})" if detail else ""
+            raise WorkflowError(
+                f"Remote '{remote}' is not configured in this repository"
+                f"{suffix}. Add it first, for example: "
+                f"git remote add {remote} <url>"
+            )
+        workflow_oid = _direct_branch_commit(root, WORKFLOW_REF)
         if workflow_oid is None:
-            raise WorkflowError(f"缺少研发分支：{WORKFLOW_REF}")
-        if git_result(
-            root, "merge-base", "--is-ancestor", branch_oid, merge_oid,
-        ).returncode:
-            raise WorkflowError("合并提交不包含待归档分支尖端。")
-        if git_result(
-            root, "merge-base", "--is-ancestor", merge_oid, workflow_oid,
-        ).returncode:
-            raise WorkflowError("合并提交不在 rtree-workflow 历史上。")
-        tag = f"refs/tags/{ARCHIVE_TAG_PREFIX}{branch}"
-        if _is_abandoned_archive_ref(tag):
-            raise WorkflowError("分支名会占用新版废弃归档保留路径，请重命名分支后再归档。")
-        if _resolve_commit(root, tag) is not None:
-            raise WorkflowError(f"归档 Tag 已存在：{ARCHIVE_TAG_PREFIX}{branch}")
-        _ref_transaction(root, [
-            f"create {tag} {merge_oid}",
-            f"delete {ref} {branch_oid}",
-        ])
-        result.update(
-            ok=True,
-            branch_commit=branch_oid,
-            merge_commit=merge_oid,
+            raise WorkflowError(
+                f"Missing development branch {WORKFLOW_REF}; run 'rtree setup'."
+            )
+        _require_complete_history(root)
+        manifest = publish_manifest(root, workflow_oid)
+        branch = publish_branch_name(manifest)
+        result["publish_branch"] = branch
+        publish_ref_name = f"refs/heads/{branch}"
+        publish_oid = _direct_branch_commit(root, publish_ref_name)
+        if publish_oid is None:
+            raise WorkflowError(
+                f"Publish branch '{branch}' does not exist; run 'rtree publish' first."
+            )
+        target = remote_branch if remote_branch is not None else (
+            "main" if branch == "repo-publish" else branch
         )
+        target = _validate_branch_name(target)
+        result["remote_branch"] = target
+        refspecs = [f"{publish_ref_name}:refs/heads/{target}"]
+        if version is not None:
+            _resolve_version_tag(root, version, publish_oid)
+            refspecs.append(f"refs/tags/{version}:refs/tags/{version}")
+        result["refspecs"] = refspecs
+        leaked_tree = tree_contains_workflow_metadata(root, publish_oid)
+        if leaked_tree:
+            raise WorkflowError(
+                f"Refusing to push '{branch}': the branch tip contains workflow "
+                f"metadata ({', '.join(leaked_tree)}). Run 'rtree publish' to "
+                "regenerate a clean publish commit."
+            )
+        leaked_history = history_contains_workflow_metadata(root, publish_oid)
+        if leaked_history:
+            raise WorkflowError(
+                f"Refusing to push '{branch}': its history contains workflow "
+                f"metadata ({', '.join(leaked_history)})."
+            )
+        args = ["push"]
+        if dry_run:
+            args.append("--dry-run")
+        args.extend([remote, *refspecs])
+        pushed = git_result(root, *args)
+        output = (
+            pushed.stdout.decode("utf-8", errors="replace")
+            + pushed.stderr.decode("utf-8", errors="replace")
+        ).strip()
+        result["output"] = output
+        if pushed.returncode:
+            detail = output or f"Git exited with code {pushed.returncode}."
+            raise WorkflowError(f"Git push failed: {detail}")
+        result["ok"] = True
+        result["pushed"] = not dry_run
         return result
     except (OSError, ValueError, WorkflowError) as exc:
         result["error"] = str(exc)
         return result
+
+
+__all__ = [
+    "assert_git_root",
+    "audit_history",
+    "audit_tree",
+    "committed_manifest",
+    "current_branch",
+    "decode_manifest",
+    "find_ancestor_git_root",
+    "get_private_backup_remotes",
+    "git",
+    "git_result",
+    "history_contains_workflow_metadata",
+    "hook_digests",
+    "hooks_directory",
+    "init_v3_repo",
+    "install_hooks",
+    "metadata_violations",
+    "plan_hooks",
+    "projected_paths",
+    "public_history_baseline",
+    "public_tip",
+    "publish_branch_name",
+    "publish_clean_tree",
+    "publish_manifest",
+    "publish_ref",
+    "record_local_python",
+    "ref_commit",
+    "safe_push",
+    "tree_contains_workflow_metadata",
+    "tree_entries",
+    "worktree_changes",
+]

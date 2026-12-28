@@ -1,16 +1,20 @@
-"""Read-only Markdown gates and focused root-entry upgrades."""
+"""Deterministic Markdown analysis, block management, and STATE folding."""
+
+from __future__ import annotations
 
 import html
+import posixpath
 import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import Iterable, Iterator
 from urllib.parse import unquote, urlsplit
 
-from .models import WORKFLOW_BRANCH
+from .models import RTREE_BLOCK_BEGIN, RTREE_BLOCK_END, WorkflowError
 
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})")
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
-_INLINE_CODE = re.compile(r"(`+)(?!`)(?:(?!\1).)*?\1(?!`)")
+_INLINE_CODE = re.compile(r"(\x60+)(?!\x60)(?:(?!\1).)*?\1(?!\x60)")
 _INLINE_LINK = re.compile(
     r"(?<!\\)\]\(\s*(?:<(?P<angle>[^>]+)>|"
     r"(?P<bare>(?:\\.|[^\s()\\]|\([^()]*\))+))"
@@ -18,338 +22,187 @@ _INLINE_LINK = re.compile(
 )
 _REFERENCE = re.compile(r"^ {0,3}\[[^\]]+\]:\s*(?:<([^>]+)>|(\S+))")
 _HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
-_OLD_RULE = re.compile(r"^(?:[一二三四五六七八九十\d]+[、.．]\s*)?"
-                       r"R-Tree 核心工作流铁律$")
-_OLD_REF = re.compile(r"(?<![\w./-])workflow(?![\w./-])")
-_ISOLATION = re.compile(r"分支|钩子|远端|branches?|hooks?|refs/", re.I)
-_MISC = ".rtree/.misc/"
-_COMMAND_SECTION = re.compile(r"命令|\bcommands?\b", re.I)
-_TABLE_CELL = re.compile(r"(?<!\\)\|")
 _PLACEHOLDER = re.compile(r"\{\{[^{}\n]+\}\}")
-_SECTION_NUMBER = re.compile(r"^(?:[一二三四五六七八九十\d]+[、.．]\s*)?")
-_LIST_ITEM = re.compile(r"^\s*[-*+]\s+")
-_GIT_TITLES = {
-    "Git `workflow` 分支隔离",
-    "Git `rtree-workflow` 分支隔离",
-    "Git 客户主线隔离",
-    "Git 分支与纯净发布",
+_RTREE_MARKER = re.compile(r"<!--\s*rtree-(begin|end)\s*-->")
+_RTREE_ANY = re.compile(r"<!--\s*rtree-(?:begin|end)\s*-->")
+_RTREE_RAW_MARKER = re.compile(r"rtree-(?:begin|end)")
+_STATE_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?(?:\x60{1,3})?\[([ xX>-])\]"
+)
+_STATE_MAP = {
+    " ": "pending",
+    ">": "active",
+    "x": "completed",
+    "X": "completed",
+    "-": "cancelled",
 }
-_SYNC_TITLE = "持续同步与提交门禁（Definition of Done）"
-_LEGACY_SYNC_TITLES = {
-    "会话收尾同步门禁",
-    "会话收尾同步门禁（Definition of Done）",
-}
-_CONTEXT_TITLES = {
-    "渐进式上下文路由",
-    "渐进式上下文路由表",
-    "渐进式上下文路由表（Context Routing）",
-}
-_LEGACY_CONTEXT_INTRO = "新会话先读当前进度，其余按任务需要逐层打开。"
-_CONTEXT_INTRO = "任务启动、恢复或切换前先读当前进度，其余按任务需要逐层打开。"
-_LEGACY_STATE_CELLS = {
-    "新会话先读": "任务启动、恢复或切换前先读",
-    "新会话必读": "任务启动、恢复或切换前先读",
-    "新会话必读，确认当前进度、阶段与阻塞": (
-        "任务启动、恢复或切换前先读，确认当前进度、阶段与阻塞"
+_DECISION_TERMINAL = (
+    (
+        "superseded",
+        re.compile(
+            r"\bsuperseded\b|被[^。；;\n]{0,120}取代|"
+            r"已由[^。；;\n]{0,120}取代|被取代"
+        ),
     ),
-    "每次恢复会话先读": "任务启动、恢复或切换前先读",
-}
-_STATE_ROUTE = re.compile(r"\]\(<?\.rtree/STATE\.md>?\)")
-_SKILL_PATH = "`.rtree/.misc/.skill/rtree-workflow/SKILL.md`"
-_SCRATCH_LINK = re.compile(r"\[[^\[\]]+\]\(<?\.rtree/\.scratch/>?\)")
-_SCRATCH_LABEL = "内部调研、内部维护说明、内部 Issue 等非公开资产"
-_SCRATCH_RULE = "，正式状态和 ADR 仍走各自规范路径。"
-_LEGACY_SCRATCH_LABELS = {
-    "调研与草稿", "调研笔记与分析草稿", "临时推演", "临时",
-}
-_LEGACY_SCRATCH_NOTES = re.compile(
-    r"（纯文本可跟踪(?:入 `rtree-workflow`)?，临时输出放 `\.scratch/\.tmp/`，"
-    r"由 `\.scratch/\.gitignore` 忽略(?:，提交前自查敏感信息)?）"
+    (
+        "rolled-back",
+        re.compile(r"\broll(?:ed)?[\s_-]*back\b|回滚"),
+    ),
+    ("deprecated", re.compile(r"\bdeprecat(?:e|ed|es|ing|ion)\b|废弃")),
 )
-_PUBLICATION_MARKERS = (
-    "rtree_publish(dry_run=true)", "未登记运行态残留均为 error",
+_DECISION_ACCEPTED = re.compile(
+    r"\baccept(?:ed|s|ing)?\b|\bimplement(?:ed|s|ing)?\b|采纳|接受"
 )
-_LEGACY_GIT = {
-    "- 仅在独立的 `rtree-workflow` 分支跟踪 `AGENTS.md` 与 `.rtree/` 内的工作流元数据，"
-    "禁止混入产品分支或发布到客户远端。",
-    "- 启用 `pre-merge-commit` 和 `pre-push` 硬拦截。前者拒绝包含工作流元数据改动的"
-    "自动合并提交，并拦截 `rtree-workflow` 向 `main`、`master` 或 `release*` 的"
-    "自动合并提交；后者拒绝推送 `rtree-workflow`，并检查待推送提交是否包含工作流元数据。",
-    "- 本地钩子不是权限边界：快进合并及冲突后手动提交不会经过 `pre-merge-commit`。"
-    "客户远端须另启分支保护和服务端路径校验。",
-    "- **独立 `rtree-workflow` 分支 + 双钩子硬拦截**：只在 `rtree-workflow` 跟踪 "
-    "`/AGENTS.md` 与 `/.rtree/` 下的工作流元数据；启用 `pre-merge-commit` 和 "
-    "`pre-push`，在钩子覆盖范围内阻止元数据合入客户主线或推送到客户远端。",
-    "- 本地钩子不是权限边界。检查暂存区、推送目的地和提交范围；团队环境同时启用远端"
-    "分支保护与路径校验。若客户历史已包含工作流文件，停手核实，不擅自重写历史。",
-}
-_LEGACY_SYNC = (
-    "每完成或取消一个功能节点，都必须在阶段 Commit 前同步更新 "
-    "[STATE.md](.rtree/STATE.md) 与对应的 "
-    "`.rtree/.state-files/<stage>/<feature>.md`，"
-    "确保状态一致。完成时记录验收结果；取消时记录原因、是否回退及回退基线，涉及方向"
-    "变更时一并关联 ADR。"
+_DECISION_PROPOSED = re.compile(
+    r"\bpropos(?:e|ed|es|ing|al|als)\b|提议"
 )
+_STAGE_ID_RE = re.compile(r"(?<![A-Za-z0-9])M(\d+)(?![A-Za-z0-9])")
+_STAGE_LINK_RE = re.compile(
+    r"\]\((?:<)?([^)>]*?_stage\.md(?:#[^)>]*)?)(?:>)?\)"
+)
+_FOCUS_HEADING_RE = re.compile(r"current\s+focus|当前(?:研发)?焦点", re.I)
+_FOLDED_RE = re.compile(r"\(folded\)", re.I)
+_LEGACY_FOLDED_RE = re.compile(
+    r"^\s*[-*+]\s+`?\[x\]`?\s+\*\*M(\d+)\s*[–—-]\s*M(\d+)"
+)
+_TICK = chr(96)
 
 
-def _section_kind(title: str) -> str:
-    title = _SECTION_NUMBER.sub("", title)
-    if title in _GIT_TITLES:
-        return "git"
-    if title == _SYNC_TITLE or title in _LEGACY_SYNC_TITLES:
-        return "sync"
-    return ""
-
-
-def _managed_blocks(text: str) -> Iterator[tuple[str, int, int, str]]:
-    """Locate known direct paragraphs while preserving custom subsections."""
-    lines = text.splitlines(keepends=True)
-    active = {
-        index - 1: commands for index, line, commands in _entry_lines(text)
-        if line.strip()
-    }
-    section = ""
-    section_level = 0
-    nested = False
-    index = 0
-    while index < len(lines):
-        if index not in active or active[index]:
-            index += 1
-            continue
-        heading = _HEADING.match(lines[index].rstrip("\r\n"))
-        if heading:
-            level = len(heading[1])
-            if level <= section_level:
-                section = ""
-            kind = _section_kind(heading[2])
-            if kind:
-                section, section_level = kind, level
-                yield section, index, index + 1, lines[index]
-            nested = level > section_level
-            index += 1
-            continue
-        if not section or nested or not lines[index].strip():
-            index += 1
-            continue
-        end = index + 1
-        while end < len(lines):
-            line = lines[end]
-            if (end not in active or active[end] or not line.strip()
-                    or _HEADING.match(line.rstrip("\r\n"))
-                    or _LIST_ITEM.match(line)):
-                break
-            end += 1
-        yield section, index, end, "".join(lines[index:end])
-        index = end
-
-
-def _normalized_block(block: str) -> str:
-    return " ".join(_branch_line(block.strip()).split())
-
-
-def _scratch_route(line: str) -> bool:
-    return bool(line.lstrip().startswith("|") and _SCRATCH_LINK.search(line))
-
-
-def _upgrade_scratch_route(line: str) -> str:
-    """Replace known scratch routing text while retaining project cells."""
-    columns = _TABLE_CELL.split(line)
-    if len(columns) < 3:
-        return line
-    label, destination = columns[1:3]
-    link = _SCRATCH_LINK.search(destination)
-    if link is None:
-        return line
-    old_label = label.strip() in _LEGACY_SCRATCH_LABELS
-    old_note = _LEGACY_SCRATCH_NOTES.search(destination)
-    if not old_label and old_note is None:
-        return line
-    if old_label:
-        columns[1] = label.replace(label.strip(), _SCRATCH_LABEL, 1)
-    if old_note:
-        before = _LEGACY_SCRATCH_NOTES.sub("", destination[:link.start()])
-        after = _LEGACY_SCRATCH_NOTES.sub("", destination[link.end():])
-    else:
-        before, after = destination[:link.start()], destination[link.end():]
-    if _SCRATCH_RULE not in destination:
-        if not before.rstrip().endswith("只放"):
-            before += "只放 "
-        after = _SCRATCH_RULE + after
-    columns[2] = before + link[0] + after
-    for index in range(3, len(columns)):
-        cell = columns[index].strip()
-        if cell in {"不提交草稿", "有临时调查才用，不提交草稿"}:
-            columns[index] = columns[index].replace(cell, "按需")
-    return "|".join(columns)
-
-
-def _upgrade_publication_rules(text: str, canonical: str) -> str:
-    """Add the new rules at the existing Git section heading."""
-    sections = [
-        (start, end, block)
-        for kind, start, end, block in _managed_blocks(text) if kind == "git"
-    ]
-    if not sections or not _HEADING.match(sections[0][2].rstrip("\r\n")):
-        return text
-    canonical_blocks = [
-        block.strip() for kind, _, _, block in _managed_blocks(canonical)
-        if kind == "git" and _LIST_ITEM.match(block)
-    ]
-    current_rules = [block for _, _, block in sections if _LIST_ITEM.match(block)]
-    missing = [
-        block for marker in _PUBLICATION_MARKERS
-        if not any(marker in rule for rule in current_rules)
-        for block in canonical_blocks if marker in block
-    ]
-    if not missing:
-        return text
-    newline = "\r\n" if "\r\n" in text else "\n"
-    lines = text.splitlines(keepends=True)
-    _, end, _ = sections[0]
-    if not lines[end - 1].endswith(("\r", "\n")):
-        lines[end - 1] += newline
-    if end < len(lines) and not lines[end].strip():
-        end += 1
-    else:
-        lines.insert(end, newline)
-        end += 1
-    lines.insert(end, newline.join(missing) + 2 * newline)
-    return "".join(lines)
-
-
-def _legacy_context_route(line: str) -> bool:
-    """Detect the old session-only context routing wording."""
-    return (
-        _LEGACY_CONTEXT_INTRO in line
-        or any(old in line for old in _LEGACY_STATE_CELLS)
-    )
-
-
-def _v2_drift(text: str) -> list[str]:
-    codes: list[str] = []
-    for kind, _, _, block in _managed_blocks(text):
-        heading = _HEADING.match(block.rstrip("\r\n"))
-        if kind == "git" and (
-            (heading and _SECTION_NUMBER.sub("", heading[2])
-             != "Git 分支与纯净发布")
-            or _normalized_block(block) in _LEGACY_GIT
-        ):
-            if "legacy_git_isolation" not in codes:
-                codes.append("legacy_git_isolation")
-        if kind == "sync" and (
-            (heading and _SECTION_NUMBER.sub("", heading[2])
-             in _LEGACY_SYNC_TITLES)
-            or _normalized_block(block) == _LEGACY_SYNC
-        ):
-            if "legacy_session_sync" not in codes:
-                codes.append("legacy_session_sync")
-    if any(
-        _scratch_route(line) and _upgrade_scratch_route(line) != line
-        for _, line, commands in _entry_lines(text) if not commands
-    ):
-        codes.append("legacy_scratch_route")
-    if any(
-        _legacy_context_route(line) and not commands
-        for _, line, commands in _entry_lines(text)
-    ):
-        codes.append("legacy_context_route")
-    return codes
-
-
-def _upgrade_v2(text: str, canonical: str) -> str:
-    changes = _v2_drift(text)
-    if not changes:
-        return text
-    newline = "\r\n" if "\r\n" in text else "\n"
-    lines = text.splitlines(keepends=True)
-    canonical_blocks = list(_managed_blocks(canonical))
-    git_blocks = [
-        block for kind, _, _, block in canonical_blocks if kind == "git"
-    ]
-    sync_blocks = [
-        block for kind, _, _, block in canonical_blocks
-        if kind == "sync" and not _HEADING.match(block.rstrip("\r\n"))
-    ]
-    replacements: dict[int, tuple[int, str]] = {}
-    for kind, start, end, block in _managed_blocks(text):
-        heading = _HEADING.match(block.rstrip("\r\n"))
-        if kind == "git" and "legacy_git_isolation" in changes and git_blocks:
-            if heading:
-                canonical_heading = _HEADING.match(
-                    git_blocks[0].rstrip("\r\n")
+def _rtree_spans(text: str) -> list[tuple[int, int]]:
+    """Validate marker pairing and return spans of complete rtree blocks."""
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    for match in _RTREE_MARKER.finditer(text):
+        kind = match.group(1)
+        if kind == "begin":
+            if start is not None:
+                raise WorkflowError(
+                    "Malformed rtree block: nested begin marker found."
                 )
-                assert canonical_heading is not None
-                content = [f"{heading[1]} {canonical_heading[2]}"]
-                content.extend(item.strip() for item in git_blocks[1:])
-                replacements[start] = (
-                    end, (newline * 2).join(content) + newline
-                )
-            elif _normalized_block(block) in _LEGACY_GIT or any(
-                _normalized_block(block) == _normalized_block(item)
-                for item in git_blocks[1:]
-            ):
-                replacements[start] = (end, "")
-        elif kind == "sync" and heading and (
-            _SECTION_NUMBER.sub("", heading[2]) in _LEGACY_SYNC_TITLES
-        ):
-            replacements[start] = (
-                end, f"{heading[1]} {_SYNC_TITLE}{newline}"
-            )
-        elif kind == "sync" and _normalized_block(block) == _LEGACY_SYNC:
-            if sync_blocks:
-                content = (newline * 2).join(
-                    item.strip() for item in sync_blocks
-                )
-                replacements[start] = (end, content + newline)
-    if "legacy_context_route" in changes:
-        for index, line, commands in _entry_lines(text):
-            if commands or not _legacy_context_route(line):
-                continue
-            updated = line.replace(_LEGACY_CONTEXT_INTRO, _CONTEXT_INTRO)
-            for old, new in _LEGACY_STATE_CELLS.items():
-                updated = updated.replace(old, new)
-            if updated != line:
-                replacements[index - 1] = (index, updated + newline)
-    if "legacy_scratch_route" in changes:
-        for index, line, commands in _entry_lines(text):
-            if commands or not _scratch_route(line):
-                continue
-            original = lines[index - 1].rstrip("\r\n")
-            updated = _upgrade_scratch_route(original)
-            if updated != original:
-                replacements[index - 1] = (index, updated + newline)
-    result: list[str] = []
-    index = 0
-    while index < len(lines):
-        if index in replacements:
-            index, replacement = replacements[index]
-            result.append(replacement)
+            start = match.start()
         else:
-            result.append(lines[index])
-            index += 1
-    upgraded = "".join(result)
-    if not {"legacy_session_sync", "legacy_context_route"}.intersection(changes):
-        return upgraded
-    active = list(_entry_lines(upgraded))
-    if any(_SKILL_PATH in line for _, line, _ in active):
-        return upgraded
-    directive = next(
-        (line for _, line, _ in _entry_lines(canonical) if _SKILL_PATH in line),
-        None,
+            if start is None:
+                raise WorkflowError(
+                    "Malformed rtree block: end marker without a matching "
+                    "begin marker."
+                )
+            spans.append((start, match.end()))
+            start = None
+    if start is not None:
+        raise WorkflowError(
+            "Malformed rtree block: begin marker without a matching "
+            "end marker."
+        )
+    parts: list[str] = []
+    last = 0
+    for span_start, span_end in spans:
+        parts.append(text[last:span_start])
+        last = span_end
+    parts.append(text[last:])
+    if _RTREE_RAW_MARKER.search("".join(parts)):
+        raise WorkflowError(
+            "Malformed rtree block marker: expected exact "
+            "<!-- rtree-begin --> and <!-- rtree-end --> comments."
+        )
+    return spans
+
+
+def has_rtree_block(text: str) -> bool:
+    """Return True when text still contains any rtree block marker text."""
+    return bool(_RTREE_ANY.search(text)) or bool(
+        _RTREE_RAW_MARKER.search(text)
     )
-    if directive is None:
-        return upgraded
-    heading = next(
-        (number for number, line, _ in active if re.match(r"^#\s", line)), 0,
-    )
-    lines = upgraded.splitlines(keepends=True)
-    paragraph = f"{newline}{directive}{newline}"
-    if heading and not lines[heading - 1].endswith(("\r", "\n")):
-        paragraph = newline + paragraph
-    if heading == len(lines) or lines[heading].strip():
-        paragraph += newline
-    lines.insert(heading, paragraph)
-    return "".join(lines)
+
+
+def strip_rtree_block(text: str) -> str | None:
+    """Remove rtree blocks; return None when only whitespace remains."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    spans = _rtree_spans(normalized)
+    if not spans:
+        return text if text.strip() else None
+    newline = "\r\n" if "\r\n" in text else "\n"
+    parts: list[str] = []
+    last = 0
+    for start, end in spans:
+        parts.append(normalized[last:start])
+        last = end
+    parts.append(normalized[last:])
+    cleaned = "".join(parts)
+    lines: list[str] = []
+    blank_run = 0
+    for line in cleaned.split("\n"):
+        if line.strip() == "":
+            blank_run += 1
+            if blank_run <= 1:
+                lines.append("")
+        else:
+            blank_run = 0
+            lines.append(line)
+    while lines and lines[0].strip() == "":
+        lines.pop(0)
+    while lines and lines[-1].strip() == "":
+        lines.pop()
+    if not lines:
+        return None
+    result = "\n".join(lines)
+    if newline != "\n":
+        result = result.replace("\n", newline)
+    return result + newline
+
+
+def _normalized_block_lines(block: str) -> list[str]:
+    """Validate and wrap a block body in exactly one marker pair."""
+    normalized = block.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    while lines and lines[0].strip() == "":
+        lines.pop(0)
+    while lines and lines[-1].strip() == "":
+        lines.pop()
+    if not lines:
+        lines = [RTREE_BLOCK_BEGIN, RTREE_BLOCK_END]
+    elif lines[0].strip() == RTREE_BLOCK_BEGIN and (
+        lines[-1].strip() == RTREE_BLOCK_END
+    ):
+        spans = _rtree_spans(normalized)
+        if len(spans) != 1:
+            raise WorkflowError(
+                "Block text must contain exactly one rtree block."
+            )
+    elif _RTREE_MARKER.search(normalized):
+        raise WorkflowError(
+            "Block text contains misplaced rtree block markers."
+        )
+    else:
+        lines = [RTREE_BLOCK_BEGIN, *lines, RTREE_BLOCK_END]
+    return [line.replace("\r", "") for line in lines]
+
+
+def inject_rtree_block(existing: str | None, block: str) -> str:
+    """Insert or replace the managed block without altering outside text."""
+    newline = "\r\n" if existing and "\r\n" in existing else "\n"
+    block_lines = _normalized_block_lines(block)
+    block_text = newline.join(block_lines) + newline
+    if existing is None or not existing.strip():
+        return block_text
+    spans = _rtree_spans(existing)
+    if spans:
+        if len(spans) > 1:
+            raise WorkflowError(
+                "Existing text contains multiple rtree blocks; expected one."
+            )
+        start, end = spans[0]
+        replacement = newline.join(block_lines)
+        suffix = existing[end:]
+        if not suffix:
+            replacement += newline
+        return existing[:start] + replacement + suffix
+    if existing.endswith(("\n\n", "\r\n\r\n")):
+        separator = ""
+    elif existing.endswith(("\n", "\r\n")):
+        separator = newline
+    else:
+        separator = newline * 2
+    return existing + separator + block_text
 
 
 def _without_comments(text: str) -> str:
@@ -366,28 +219,36 @@ def _unfenced(text: str) -> Iterator[tuple[int, str]]:
                 fence = delimiter
                 continue
             if delimiter.startswith(fence) and not line[
-                opening.end():].strip():
+                opening.end():
+            ].strip():
                 fence = ""
                 continue
         if not fence:
             yield index, line
 
 
+def _link_targets(line: str) -> list[str]:
+    cleaned = _INLINE_CODE.sub(lambda match: " " * len(match[0]), line)
+    targets = [
+        match["angle"] or match["bare"]
+        for match in _INLINE_LINK.finditer(cleaned)
+    ]
+    reference = _REFERENCE.match(cleaned)
+    if reference:
+        targets.append(reference[1] or reference[2])
+    return targets
+
+
+def _unescape_target(target: str) -> str:
+    return html.unescape(re.sub(r"\\([()\[\] ])", r"\1", target))
+
+
 def broken_links(root: Path, file: Path, text: str) -> list[tuple[int, str]]:
     """Report missing relative paths from Markdown links and definitions."""
     errors: list[tuple[int, str]] = []
     for index, line in _unfenced(_without_comments(text)):
-        # Preserve columns because an inline-code label may belong to a link.
-        cleaned = _INLINE_CODE.sub(lambda match: " " * len(match[0]), line)
-        targets = [
-            match["angle"] or match["bare"]
-            for match in _INLINE_LINK.finditer(cleaned)
-        ]
-        ref = _REFERENCE.match(cleaned)
-        if ref:
-            targets.append(ref[1] or ref[2])
-        for target in targets:
-            target = html.unescape(re.sub(r"\\([()\[\] ])", r"\1", target))
+        for raw_target in _link_targets(line):
+            target = _unescape_target(raw_target)
             try:
                 pieces = urlsplit(target)
             except ValueError:
@@ -401,13 +262,95 @@ def broken_links(root: Path, file: Path, text: str) -> list[tuple[int, str]]:
             try:
                 resolved = (file.parent / name).resolve()
                 optional = (
-                    root / ".rtree/.misc", root / ".rtree/.scratch"
+                    root / ".rtree/.misc",
+                    root / ".rtree/.scratch",
                 )
                 if resolved not in optional and not resolved.exists():
                     errors.append((index, target))
             except (OSError, RuntimeError, ValueError):
                 errors.append((index, target))
     return errors
+
+
+def _normalize_public_path(value: str) -> str:
+    normalized = value.replace("\\", "/")
+    normalized = posixpath.normpath(normalized)
+    if normalized == ".":
+        return ""
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
+
+
+def public_broken_links(
+    public_files: dict[str, bytes],
+    all_public_paths: Iterable[str] | None = None,
+) -> list[tuple[str, int, str]]:
+    """Report broken relative Markdown links inside a public tree projection.
+
+    When all_public_paths is provided, it is the target existence universe
+    (which may include non-Markdown files and directories); otherwise the keys
+    of public_files are used.
+    """
+    target_paths: set[str] = set()
+    if all_public_paths is None:
+        target_paths = {
+            path for key in public_files
+            if (path := _normalize_public_path(key))
+        }
+    else:
+        target_paths = {
+            path for key in all_public_paths
+            if (path := _normalize_public_path(key))
+        }
+    broken: list[tuple[str, int, str]] = []
+    for source_key in sorted(public_files):
+        if not source_key.lower().endswith(".md"):
+            continue
+        data = public_files[source_key]
+        if isinstance(data, bytes):
+            text = data.decode("utf-8-sig", errors="replace")
+        else:
+            text = str(data)
+        source_norm = _normalize_public_path(source_key)
+        parent = posixpath.dirname(source_norm)
+        seen_targets: set[tuple[int, str]] = set()
+        for index, line in _unfenced(_without_comments(text)):
+            for raw_target in _link_targets(line):
+                target = _unescape_target(raw_target)
+                if (index, target) in seen_targets:
+                    continue
+                try:
+                    pieces = urlsplit(target)
+                except ValueError:
+                    seen_targets.add((index, target))
+                    broken.append((source_key, index, target))
+                    continue
+                if pieces.scheme or pieces.netloc or not pieces.path:
+                    continue
+                name = unquote(pieces.path).replace("\\", "/")
+                if name.startswith("/"):
+                    continue
+                joined = (
+                    posixpath.join(parent, name) if parent else name
+                )
+                resolved = posixpath.normpath(joined)
+                while resolved.startswith("./"):
+                    resolved = resolved[2:]
+                exists = False
+                if resolved in ("", "."):
+                    exists = bool(target_paths)
+                elif resolved in target_paths:
+                    exists = True
+                else:
+                    prefix = resolved.rstrip("/") + "/"
+                    exists = any(
+                        path.startswith(prefix) for path in target_paths
+                    )
+                if not exists:
+                    seen_targets.add((index, target))
+                    broken.append((source_key, index, target))
+    return broken
 
 
 def placeholders(text: str) -> list[tuple[int, str]]:
@@ -419,151 +362,312 @@ def placeholders(text: str) -> list[tuple[int, str]]:
     ]
 
 
-def _branch_line(line: str) -> str:
-    if not _ISOLATION.search(line):
-        return line
-    if not _HEADING.match(line) and not re.match(r"^\s*[-*+]\s+", line):
-        if not re.search(r"`workflow`\s*(?:分支|branch)|分支\s*`workflow`", line):
-            return line
-    line = line.replace("refs/heads/workflow", f"refs/heads/{WORKFLOW_BRANCH}")
-    return _OLD_REF.sub(WORKFLOW_BRANCH, line)
+def case_folding_collisions(paths: Iterable[str]) -> list[tuple[str, str]]:
+    """Detect path pairs that collide under Unicode case folding."""
+    variants: dict[str, dict[str, list[str]]] = {}
+    pairs: list[tuple[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+
+    def add_pair(first: str, second: str) -> None:
+        if first == second:
+            return
+        dedupe_key = (
+            (first, second) if first <= second else (second, first)
+        )
+        if dedupe_key in seen_pairs:
+            return
+        seen_pairs.add(dedupe_key)
+        pairs.append((first, second))
+
+    for raw in paths:
+        if not isinstance(raw, str) or not raw:
+            continue
+        normalized = raw.replace("\\", "/")
+        norm = posixpath.normpath(normalized)
+        if norm in ("", "."):
+            continue
+        parts = [part for part in norm.split("/") if part != ""]
+        prefix = ""
+        for part in parts:
+            prefix = f"{prefix}/{part}" if prefix else part
+            folded = prefix.casefold()
+            bucket = variants.setdefault(folded, {})
+            for other_prefix, other_paths in list(bucket.items()):
+                if other_prefix == prefix:
+                    continue
+                for other_path in other_paths:
+                    add_pair(other_path, raw)
+            current = bucket.setdefault(prefix, [])
+            if raw not in current:
+                current.append(raw)
+    return pairs
 
 
-def _misc_route(line: str) -> bool:
-    return _MISC in line and bool(re.match(r"^\s*[|*+-]", line))
+def parse_explicit_state(value: str) -> str | None:
+    """Parse a leading explicit [x]/[>]/[-]/[ ] marker into canonical state.
+
+    Returns one of "completed", "active", "cancelled", "pending", or None.
+    Natural-language status text is intentionally ignored.
+    """
+    if not isinstance(value, str):
+        return None
+    match = _STATE_RE.match(value)
+    if match is None:
+        return None
+    return _STATE_MAP.get(match.group(1))
 
 
-def _entry_lines(text: str) -> Iterator[tuple[int, str, bool]]:
-    command_level = 0
-    for index, line in _unfenced(_without_comments(text)):
+def parse_decision_status(value: str) -> str | None:
+    """Parse an ADR status, checking terminal states before acceptance."""
+    if not isinstance(value, str):
+        return None
+    text = value.casefold()
+    for status, pattern in _DECISION_TERMINAL:
+        if pattern.search(text):
+            return status
+    if _DECISION_ACCEPTED.search(text):
+        return "accepted"
+    if _DECISION_PROPOSED.search(text):
+        return "proposed"
+    return None
+
+
+@dataclass
+class _StageEntry:
+    start: int
+    end: int
+    stage_id: str
+    ordinal: int
+    status: str | None
+    links: list[str]
+    heading: bool = False
+
+
+def _extract_stage_links(text: str) -> list[str]:
+    links: list[str] = []
+    for match in _STAGE_LINK_RE.finditer(text):
+        target = match.group(1)
+        if target not in links:
+            links.append(target)
+    return links
+
+
+def _focus_lines(lines: list[str]) -> set[int]:
+    focused: set[int] = set()
+    focus_level = 0
+    for index, line in enumerate(lines):
         heading = _HEADING.match(line)
         if heading:
-            level = len(heading[1])
-            if command_level and level <= command_level:
-                command_level = 0
-            if _COMMAND_SECTION.search(heading[2]):
-                command_level = level
-        yield index, line, bool(command_level)
+            level = len(heading.group(1))
+            if focus_level and level <= focus_level:
+                focus_level = 0
+            if _FOCUS_HEADING_RE.search(heading.group(2)):
+                focus_level = level
+        if focus_level:
+            focused.add(index)
+    return focused
 
 
-def agents_drift(text: str) -> list[str]:
-    """Identify obsolete work rules, missing optional routes, and old refs."""
-    lines = list(_entry_lines(text))
-    codes: list[str] = []
-    if any(
-        (match := _HEADING.match(line)) and _OLD_RULE.match(match[2])
-        for _, line, _ in lines
+def fold_state_md(
+    text: str, *, keep_recent: int = 2
+) -> tuple[str, bool, list[str]]:
+    """Fold old completed stage entries of STATE.md into summary lines.
+
+    Stage entries may be level-3 (or other heading level) headings containing
+    an explicit marker and an Mxx id, or top-level list lines. Completed
+    stages at least keep_recent stages behind the latest stage are merged in
+    consecutive chunks of at most five while preserving their _stage.md links.
+    """
+    if isinstance(keep_recent, bool) or not isinstance(keep_recent, int) or (
+        keep_recent < 0
     ):
-        codes.append("legacy_rules_section")
-    if not any(_misc_route(line) for _, line, _ in lines):
-        codes.append("missing_misc_route")
-    if any(_branch_line(line) != line for _, line, commands in lines
-           if not commands):
-        codes.append("legacy_workflow_branch")
-    # Keep the public drift codes compatible with existing engine labels.
-    if _v2_drift(text) and "legacy_workflow_branch" not in codes:
-        codes.append("legacy_workflow_branch")
-    return codes
-
-
-def upgrade_agents(text: str, canonical: str) -> str:
-    """Migrate known managed blocks while retaining project-owned content."""
-    text = _sync_marked_block(text, canonical, "codegraph-begin", "codegraph-end")
-    text = _upgrade_publication_rules(_upgrade_v2(text, canonical), canonical)
-    changes = agents_drift(text)
-    if not changes and text.count(_MISC) < 2:
-        return text
+        raise ValueError("keep_recent must be a non-negative integer")
+    if not text:
+        return text, False, []
     newline = "\r\n" if "\r\n" in text else "\n"
-    active = {
-        index: commands for index, line, commands in _entry_lines(text)
-        if line.strip()
-    }
-    found_route = False
-    remove_level = 0
-    result: list[str] = []
-    for index, line in enumerate(text.splitlines(keepends=True), 1):
-        stripped = line.rstrip("\r\n")
-        heading = _HEADING.match(stripped) if index in active else None
-        if remove_level and heading and len(heading[1]) <= remove_level:
-            remove_level = 0
-        if remove_level:
+    ends_with_newline = text.endswith(("\n", "\r"))
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    if ends_with_newline and lines and lines[-1] == "":
+        lines.pop()
+    active = {number for number, _ in _unfenced(normalized)}
+    focus = _focus_lines(lines)
+    entries: list[_StageEntry] = []
+    covered: set[int] = set()
+    for index, line in enumerate(lines):
+        if index in covered or index in focus or index + 1 not in active:
             continue
-        if heading and _OLD_RULE.match(heading[2]):
-            remove_level = len(heading[1])
+        heading = _HEADING.match(line)
+        if heading is None or _FOLDED_RE.search(line):
             continue
-        if index in active:
-            if _misc_route(stripped):
-                duplicate = re.search(r"\]\(<?\.rtree/\.misc/", stripped)
-                if found_route and duplicate:
-                    continue
-                found_route = True
-            if not active[index]:
-                line = _branch_line(stripped) + line[len(stripped):]
-        result.append(line)
+        title = heading.group(2)
+        id_match = _STAGE_ID_RE.search(title)
+        if id_match is None:
+            continue
+        status = parse_explicit_state(title)
+        if status is None:
+            continue
+        level = len(heading.group(1))
+        end = index + 1
+        while end < len(lines):
+            next_heading = _HEADING.match(lines[end])
+            if (
+                next_heading is not None
+                and len(next_heading.group(1)) <= level
+            ):
+                break
+            end += 1
+        block = "\n".join(lines[index:end])
+        entries.append(
+            _StageEntry(
+                start=index,
+                end=end,
+                stage_id=id_match.group(0),
+                ordinal=int(id_match.group(1)),
+                status=status,
+                links=_extract_stage_links(block),
+                heading=True,
+            )
+        )
+        covered.update(range(index, end))
+    for index, line in enumerate(lines):
+        if index in covered or index in focus or index + 1 not in active:
+            continue
+        if _FOLDED_RE.search(line) or _LEGACY_FOLDED_RE.match(line):
+            continue
+        list_match = re.match(r"^[-*+]\s+(.*)$", line)
+        if list_match is None:
+            continue
+        body = list_match.group(1)
+        id_match = _STAGE_ID_RE.search(body)
+        if id_match is None:
+            continue
+        status = parse_explicit_state(body)
+        if status is None:
+            continue
+        entries.append(
+            _StageEntry(
+                start=index,
+                end=index + 1,
+                stage_id=id_match.group(0),
+                ordinal=int(id_match.group(1)),
+                status=status,
+                links=_extract_stage_links(line),
+            )
+        )
+    entries.sort(key=lambda item: item.start)
+    if not entries:
+        return text, False, []
+    folded_ordinals: list[int] = []
+    for line in lines:
+        if _FOLDED_RE.search(line):
+            folded_ordinals.extend(
+                int(number) for number in _STAGE_ID_RE.findall(line)
+            )
+        legacy_range = _LEGACY_FOLDED_RE.match(line)
+        if legacy_range:
+            folded_ordinals.append(int(legacy_range.group(2)))
+    latest_ordinal = max(
+        [entry.ordinal for entry in entries] + folded_ordinals,
+        default=0,
+    )
+    groups: list[list[_StageEntry]] = []
+    current: list[_StageEntry] = []
+    for entry in entries:
+        eligible = (
+            entry.status == "completed"
+            and latest_ordinal - entry.ordinal >= keep_recent
+        )
+        if not eligible:
+            if current:
+                groups.append(current)
+                current = []
+            continue
+        if current and entry.ordinal != current[-1].ordinal + 1:
+            groups.append(current)
+            current = []
+        current.append(entry)
+    if current:
+        groups.append(current)
+    chunks: list[list[_StageEntry]] = []
+    for group in groups:
+        for offset in range(0, len(group), 5):
+            chunks.append(group[offset:offset + 5])
+    if not chunks:
+        return text, False, []
 
-    if not found_route:
-        route = next(
-            line for line in canonical.splitlines()
-            if line.startswith("|") and _MISC in line
+    def summary_line(chunk: list[_StageEntry]) -> str:
+        ids = [item.stage_id for item in chunk]
+        label = (
+            f"**{ids[0]}**"
+            if len(ids) == 1
+            else f"**{ids[0]}–{ids[-1]}**"
         )
-        anchor = next(
-            (index for index, line in enumerate(result)
-             if "[.scratch/]" in line and line.lstrip().startswith("|")),
-            None,
-        )
-        if anchor is not None:
-            if not result[anchor].endswith(("\r", "\n")):
-                result[anchor] += newline
-            width = len(_TABLE_CELL.split(result[anchor].strip().strip("|")))
-            columns = _TABLE_CELL.split(route.strip("|"))
-            if width > len(columns):
-                columns.extend([" 按需 "] + [" — "] * (width - len(columns) - 1))
-            result.insert(anchor + 1, "|" + "|".join(columns) + "|" + newline)
+        result = f"- {_TICK}[x]{_TICK} {label} (folded)"
+        parts: list[str] = []
+        for item in chunk:
+            for target in item.links:
+                parts.append(f"[{item.stage_id}]({target})")
+        if parts:
+            result += ": " + " · ".join(parts)
+        return result
+
+    edits: dict[int, tuple[int, str, bool]] = {}
+    folded_ids: list[str] = []
+    for chunk in chunks:
+        for offset, entry in enumerate(chunk):
+            if offset == 0:
+                edits[entry.start] = (
+                    entry.end, summary_line(chunk), entry.heading
+                )
+            else:
+                edits[entry.start] = (entry.end, "", False)
+            folded_ids.append(entry.stage_id)
+    output: list[str] = []
+    index = 0
+    while index < len(lines):
+        if index in edits:
+            end, replacement, is_heading = edits[index]
+            if replacement:
+                output.append(replacement)
+                if is_heading:
+                    output.append("")
+            index = end
         else:
-            if result and not result[-1].endswith(("\r", "\n")):
-                result[-1] += newline
-            link = re.search(r"\[.*?\]\(\.rtree/\.misc/\).*?(?=\s*\|$)", route)
-            if link:
-                result.append(f"{newline}- {link[0]}{newline}")
-    return "".join(result)
+            output.append(lines[index])
+            index += 1
+    compact: list[str] = []
+    blank = False
+    for line in output:
+        if line.strip() == "":
+            if blank:
+                continue
+            blank = True
+            compact.append("")
+        else:
+            blank = False
+            compact.append(line)
+    while compact and compact[0].strip() == "":
+        compact.pop(0)
+    while compact and compact[-1].strip() == "":
+        compact.pop()
+    result = "\n".join(compact)
+    if ends_with_newline:
+        result += "\n"
+    if newline == "\r\n":
+        result = result.replace("\n", "\r\n")
+    return result, True, folded_ids
 
 
-def _sync_marked_block(
-    text: str, canonical: str, start_marker: str, end_marker: str,
-) -> str:
-    start = f"<!-- {start_marker} -->"
-    end = f"<!-- {end_marker} -->"
-    canonical_lines = canonical.splitlines()
-    canonical_start = _find_unfenced_line(canonical, start)
-    if canonical_start is None:
-        return text
-    canonical_end = _find_unfenced_line(canonical, end, canonical_start)
-    if canonical_end is None:
-        return text
-    block_lines = canonical_lines[canonical_start:canonical_end + 1]
-    newline = "\r\n" if "\r\n" in text else "\n"
-    block = newline.join(block_lines)
-    current_start = _find_unfenced_line(text, start)
-    if current_start is None:
-        trimmed = text.rstrip("\r\n")
-        if not trimmed:
-            return block + newline
-        return trimmed + (newline * 2) + block + newline
-    current_end = _find_unfenced_line(text, end, current_start)
-    if current_end is None:
-        return text
-    lines = text.splitlines(keepends=True)
-    current_block = [line.rstrip("\r\n") for line in lines[current_start:current_end + 1]]
-    if current_block == block_lines:
-        return text
-    ending = lines[current_end][len(lines[current_end].rstrip("\r\n")):]
-    lines[current_start:current_end + 1] = [block + ending]
-    return "".join(lines)
-
-
-def _find_unfenced_line(text: str, target: str, after: int = 0) -> int | None:
-    for index, line in _unfenced(text):
-        zero_based = index - 1
-        if zero_based >= after and line == target:
-            return zero_based
-    return None
+__all__ = [
+    "broken_links",
+    "case_folding_collisions",
+    "fold_state_md",
+    "has_rtree_block",
+    "inject_rtree_block",
+    "parse_decision_status",
+    "parse_explicit_state",
+    "placeholders",
+    "public_broken_links",
+    "strip_rtree_block",
+]

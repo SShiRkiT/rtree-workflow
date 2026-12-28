@@ -1,46 +1,37 @@
-"""发布路径与工作区卫生策略。
-
-策略文件只使用标准库数据结构，供发布、初始化和同步入口共享。
-"""
+"""Publication path policy and reverse root-hygiene rules for v3."""
 
 from __future__ import annotations
 
 import fnmatch
 import functools
-import os
 import re
 import stat
-import subprocess
 from pathlib import Path
 from typing import Iterable
 
-from .models import WorkflowError
+from .models import TEMPLATE_VERSION, WorkflowError
 
-POLICY_TEMPLATE_VERSION = "2.1.0"
+POLICY_TEMPLATE_VERSION = TEMPLATE_VERSION
 _HISTORY_BASELINE_PATTERN = re.compile(r"[0-9a-fA-F]{40}")
-
-_DEFAULT_DENY_PATHS = ("docs/zh/**", ".codegraph/**")
-_HARD_FORBIDDEN_ROOT_ENTRIES = (
+_DEFAULT_DENY_PATHS: tuple[str, ...] = ()
+_DEFAULT_FORBIDDEN_ROOT_ENTRIES = (
     ".scratch",
     ".state-files",
     ".decisions-files",
     ".misc",
     ".tmp",
-    ".dsh-isolated",
-    ".agents",
 )
-_EXEMPT_ROOT_ENTRIES = frozenset({".codegraph", ".git", ".rtree"})
 
 
 def default_sections() -> dict[str, dict[str, object]]:
-    """返回新的默认策略节，调用之间互不共享可变对象。"""
+    """Return independent default v3 policy sections."""
     return {
         "publish_policy": {
             "deny_paths": list(_DEFAULT_DENY_PATHS),
         },
         "workspace_hygiene": {
-            "forbidden_root_entries": list(_HARD_FORBIDDEN_ROOT_ENTRIES),
-            "registered_root_entries": [],
+            "forbidden_root_entries": list(_DEFAULT_FORBIDDEN_ROOT_ENTRIES),
+            "exempt_root_entries": [],
         },
     }
 
@@ -51,26 +42,31 @@ def _fail(message: str) -> None:
 
 def _validate_relative_pattern(value: object, field: str) -> str:
     if not isinstance(value, str) or not value:
-        _fail(f"{field} 必须是非空的仓库相对 POSIX glob。")
+        _fail(f"{field} must be a non-empty repository-relative POSIX glob.")
     if "\\" in value or "\x00" in value:
-        _fail(f"{field} 含非法反斜杠或 NUL 字符：{value!r}")
+        _fail(
+            f"{field} must not contain backslashes or NUL characters: "
+            f"{value!r}"
+        )
     if value.startswith("/") or (len(value) >= 2 and value[1] == ":"):
-        _fail(f"{field} 不得使用绝对路径：{value!r}")
+        _fail(f"{field} must not be an absolute path: {value!r}")
     parts = value.split("/")
     if any(part in {"", ".", ".."} for part in parts):
-        _fail(f"{field} 含非法空段或路径回退段：{value!r}")
+        _fail(
+            f"{field} must not contain empty, '.' or '..' segments: {value!r}"
+        )
     return value
 
 
 def _validate_root_entry(value: object, field: str) -> str:
     if not isinstance(value, str) or not value:
-        _fail(f"{field} 必须是非空根条目名。")
+        _fail(f"{field} must be a non-empty root entry name.")
     if value in {".", ".."} or "/" in value or "\\" in value:
-        _fail(f"{field} 必须是单段 POSIX 根条目名：{value!r}")
+        _fail(f"{field} must be a single POSIX root entry name: {value!r}")
     if "\x00" in value or any(char in value for char in "*?[]"):
-        _fail(f"{field} 含非法根条目字符：{value!r}")
+        _fail(f"{field} contains illegal root entry characters: {value!r}")
     if len(value) >= 2 and value[1] == ":":
-        _fail(f"{field} 不得使用绝对路径：{value!r}")
+        _fail(f"{field} must not be an absolute path: {value!r}")
     return value
 
 
@@ -79,7 +75,7 @@ def _validate_string_list(
 ) -> list[str]:
     values = section.get(key)
     if not isinstance(values, list):
-        _fail(f"策略字段 {field} 必须是字符串列表。")
+        _fail(f"{field} must be a list of strings.")
     result: list[str] = []
     for index, value in enumerate(values):
         result.append(_validate_relative_pattern(value, f"{field}[{index}]"))
@@ -91,36 +87,55 @@ def _validate_root_list(
 ) -> list[str]:
     values = section.get(key)
     if not isinstance(values, list):
-        _fail(f"策略字段 {field} 必须是根条目名列表。")
+        _fail(f"{field} must be a list of root entry names.")
     result: list[str] = []
     for index, value in enumerate(values):
         result.append(_validate_root_entry(value, f"{field}[{index}]"))
     return result
 
 
-def _root_key(value: str) -> str:
-    return value.casefold() if os.name == "nt" else value
+def is_legacy_v2_manifest(data: object) -> bool:
+    """Return True when data looks like a legacy v2 workflow manifest."""
+    if not isinstance(data, dict):
+        return False
+    version = data.get("template_version")
+    if isinstance(version, str):
+        if version.startswith("2."):
+            return True
+        if version == POLICY_TEMPLATE_VERSION or version.startswith("3."):
+            return False
+    if data.get("git_model") == "v2":
+        return True
+    hygiene = data.get("workspace_hygiene")
+    return isinstance(hygiene, dict) and "registered_root_entries" in hygiene
 
 
 def validate_manifest(manifest: dict) -> None:
-    """严格校验 M05 策略清单，不会缺省放行。"""
+    """Validate a v3 manifest policy; never accept missing sections."""
     if not isinstance(manifest, dict):
-        _fail("策略清单必须是对象，缺失策略时请运行 rtree_upgrade。")
-    if manifest.get("template_version") != POLICY_TEMPLATE_VERSION:
+        _fail("Manifest policy must be a JSON object.")
+    version = manifest.get("template_version")
+    if version != POLICY_TEMPLATE_VERSION:
+        if is_legacy_v2_manifest(manifest):
+            _fail(
+                "Legacy v2 manifest detected; run 'rtree setup' to migrate "
+                f"it to manifest template_version {POLICY_TEMPLATE_VERSION}."
+            )
         _fail(
-            "策略清单缺失或版本过旧，请运行 rtree_upgrade 更新到 "
-            f"{POLICY_TEMPLATE_VERSION}。"
+            "Manifest template_version must be "
+            f"{POLICY_TEMPLATE_VERSION!r}; got {version!r}."
         )
 
     publish_policy = manifest.get("publish_policy")
     if not isinstance(publish_policy, dict):
-        _fail("策略清单缺少 publish_policy 节，请运行 rtree_upgrade。")
+        _fail("Manifest policy is missing the publish_policy section.")
     unknown_publish = set(publish_policy) - {
-        "deny_paths", "allow_paths", "history_baseline"
+        "deny_paths", "allow_paths", "history_baseline",
     }
     if unknown_publish:
         _fail(
-            "publish_policy 含未知字段：" + ", ".join(sorted(unknown_publish))
+            "publish_policy contains unknown fields: "
+            + ", ".join(sorted(unknown_publish))
         )
     _validate_string_list(
         publish_policy, "deny_paths", "publish_policy.deny_paths"
@@ -128,50 +143,54 @@ def validate_manifest(manifest: dict) -> None:
     if "allow_paths" in publish_policy:
         allow_paths_value = publish_policy["allow_paths"]
         if not isinstance(allow_paths_value, list):
-            _fail("publish_policy.allow_paths 必须是字符串列表，不能为 null。")
+            _fail(
+                "publish_policy.allow_paths must be a list of strings, "
+                "not null."
+            )
         for index, value in enumerate(allow_paths_value):
             _validate_relative_pattern(
                 value, f"publish_policy.allow_paths[{index}]"
             )
     if "history_baseline" in publish_policy:
         baseline = publish_policy["history_baseline"]
-        if not isinstance(baseline, str) or not _HISTORY_BASELINE_PATTERN.fullmatch(
-            baseline
-        ):
+        valid_baseline = isinstance(baseline, str) and bool(
+            _HISTORY_BASELINE_PATTERN.fullmatch(baseline)
+        )
+        if not valid_baseline:
             _fail(
-                "publish_policy.history_baseline 必须是恰好 40 位 ASCII 十六进制提交 OID。"
+                "publish_policy.history_baseline must be exactly 40 ASCII "
+                "hexadecimal characters representing a commit OID."
             )
 
     hygiene = manifest.get("workspace_hygiene")
     if not isinstance(hygiene, dict):
-        _fail("策略清单缺少 workspace_hygiene 节，请运行 rtree_upgrade。")
+        _fail("Manifest policy is missing the workspace_hygiene section.")
     unknown_hygiene = set(hygiene) - {
-        "forbidden_root_entries", "registered_root_entries"
+        "forbidden_root_entries", "exempt_root_entries",
     }
     if unknown_hygiene:
         _fail(
-            "workspace_hygiene 含未知字段：" + ", ".join(sorted(unknown_hygiene))
+            "workspace_hygiene contains unknown fields: "
+            + ", ".join(sorted(unknown_hygiene))
         )
     forbidden = _validate_root_list(
         hygiene,
         "forbidden_root_entries",
         "workspace_hygiene.forbidden_root_entries",
     )
-    registered = _validate_root_list(
+    _validate_root_list(
         hygiene,
-        "registered_root_entries",
-        "workspace_hygiene.registered_root_entries",
+        "exempt_root_entries",
+        "workspace_hygiene.exempt_root_entries",
     )
-    missing = [name for name in _HARD_FORBIDDEN_ROOT_ENTRIES if name not in forbidden]
+    missing = [
+        name for name in _DEFAULT_FORBIDDEN_ROOT_ENTRIES
+        if name not in forbidden
+    ]
     if missing:
         _fail(
-            "workspace_hygiene.forbidden_root_entries 只能加严，不能移除硬禁项："
-            + ", ".join(missing)
-        )
-    overridden = sorted(set(registered) & set(_HARD_FORBIDDEN_ROOT_ENTRIES))
-    if overridden:
-        _fail(
-            "registered_root_entries 不能豁免硬禁根条目：" + ", ".join(overridden)
+            "workspace_hygiene.forbidden_root_entries must include all core "
+            "root entries: " + ", ".join(missing)
         )
 
 
@@ -206,17 +225,23 @@ def audit_paths(
     *,
     historical_exemption: bool = False,
 ) -> list[dict]:
-    """审计公开路径，历史豁免只跳过项目发布规则。"""
+    """Audit public paths; historical exemption skips project publish rules."""
     validate_manifest(manifest)
     publish_policy = manifest["publish_policy"]
     hygiene = manifest["workspace_hygiene"]
-    deny_paths = (*publish_policy["deny_paths"], ".codegraph/**")
+    deny_paths = tuple(publish_policy["deny_paths"])
     allow_paths = publish_policy.get("allow_paths")
-    forbidden = set(hygiene["forbidden_root_entries"])
+    forbidden = {
+        str(name).casefold(): str(name)
+        for name in hygiene["forbidden_root_entries"]
+    }
+    exempt = {
+        str(name).casefold() for name in hygiene["exempt_root_entries"]
+    }
     violations: list[dict] = []
 
     for path_value in paths:
-        path = _validate_relative_pattern(path_value, "公开路径")
+        path = _validate_relative_pattern(path_value, "public path")
         if not historical_exemption:
             denied = False
             for rule in deny_paths:
@@ -226,7 +251,10 @@ def audit_paths(
                         {
                             "path": path,
                             "rule": rule,
-                            "reason": f"路径命中发布禁止规则：{rule}",
+                            "reason": (
+                                "Path matches publication deny rule: "
+                                f"{rule}"
+                            ),
                         }
                     )
             if not denied and allow_paths is not None and not any(
@@ -236,18 +264,24 @@ def audit_paths(
                     {
                         "path": path,
                         "rule": "allow_paths",
-                        "reason": "路径未命中任何 publish_policy.allow_paths 规则",
+                        "reason": (
+                            "Path does not match any "
+                            "publish_policy.allow_paths rule."
+                        ),
                     }
                 )
         root_entry = _path_root(path)
-        if root_entry in forbidden:
+        root_key = root_entry.casefold()
+        if root_key in forbidden and root_key not in exempt:
+            rule = forbidden[root_key]
             violations.append(
                 {
                     "path": path,
-                    "rule": root_entry,
+                    "rule": rule,
                     "reason": (
-                        "根条目命中 workspace_hygiene.forbidden_root_entries："
-                        + root_entry
+                        "Root entry matches "
+                        "workspace_hygiene.forbidden_root_entries: "
+                        f"{rule}"
                     ),
                 }
             )
@@ -265,97 +299,92 @@ def _is_redirect(path: Path) -> bool:
     )
 
 
-def _is_tracked_root_entry(root: Path, name: str) -> bool:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--", name],
-            check=False,
-            capture_output=True,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0 and bool(result.stdout)
-
-
-_RUNTIME_ROOT_ENTRIES = frozenset(
-    {
-        "build",
-        "dist",
-        "coverage",
-        ".coverage",
-        ".cache",
-        "cache",
-        "node_modules",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".tox",
-        ".nox",
-        "venv",
-        ".venv",
-        "target",
-        "out",
-        "tmp",
-        "temp",
-    }
-)
+def _root_directory(root: Path) -> Path:
+    root_path = Path(root)
+    if _is_redirect(root_path) or not root_path.is_dir():
+        _fail(f"Root scan target must be a real directory: {root_path}")
+    return root_path
 
 
 def scan_root(root: Path, manifest: dict) -> list[dict]:
-    """物理枚举根条目，不读取 Git 忽略状态，也不跟随链接。"""
+    """Report unexempted forbidden root entries without following links."""
     validate_manifest(manifest)
-    root = Path(root)
-    if _is_redirect(root) or not root.is_dir():
-        _fail(f"扫描根目录必须是实体目录：{root}")
-
+    root_path = _root_directory(root)
     hygiene = manifest["workspace_hygiene"]
-    forbidden = {_root_key(name) for name in hygiene["forbidden_root_entries"]}
-    registered = {_root_key(name) for name in hygiene["registered_root_entries"]}
-    exempt = {_root_key(name) for name in _EXEMPT_ROOT_ENTRIES}
-    runtime = {_root_key(name) for name in _RUNTIME_ROOT_ENTRIES}
-    violations: list[dict] = []
-
+    forbidden = {
+        str(name).casefold(): str(name)
+        for name in hygiene["forbidden_root_entries"]
+    }
+    exempt = {
+        str(name).casefold() for name in hygiene["exempt_root_entries"]
+    }
     try:
-        entries = sorted(root.iterdir(), key=lambda item: item.name.casefold())
+        entries = sorted(
+            root_path.iterdir(),
+            key=lambda item: (
+                item.name.casefold(),
+                0 if item.name == forbidden.get(item.name.casefold()) else 1,
+                item.name,
+            ),
+        )
     except OSError as error:
-        _fail(f"无法枚举目录 {root}：{error}")
-
+        _fail(f"Cannot enumerate directory {root_path}: {error}")
+    violations: list[dict] = []
+    seen: set[str] = set()
     for entry in entries:
-        name = entry.name
-        key = _root_key(name)
-        if key in exempt:
+        key = entry.name.casefold()
+        if key not in forbidden or key in exempt or key in seen:
             continue
-        if key in forbidden:
-            violations.append(
-                {
-                    "path": name,
-                    "rule": name,
-                    "reason": (
-                        "根条目命中 workspace_hygiene.forbidden_root_entries："
-                        + name
-                    ),
-                }
-            )
-            continue
-        if key in registered or not entry.is_dir():
-            continue
-        if key in runtime:
-            reason = "已知运行态根目录必须显式登记"
-        elif name.startswith(".") and not _is_tracked_root_entry(root, name):
-            reason = "未登记的隐藏根目录疑似运行态残留，必须显式登记"
-        else:
-            continue
+        seen.add(key)
+        rule = forbidden[key]
         violations.append(
-            {"path": name, "rule": "registered_root_entries", "reason": reason}
+            {
+                "path": entry.name,
+                "rule": rule,
+                "reason": (
+                    "Root entry matches "
+                    "workspace_hygiene.forbidden_root_entries: "
+                    f"{rule}"
+                ),
+            }
         )
     return violations
+
+
+def detect_confusing_root_entries(root: Path) -> list[str]:
+    """Return existing root entries colliding with the core confusing set."""
+    root_path = _root_directory(root)
+    targets = {
+        name.casefold() for name in _DEFAULT_FORBIDDEN_ROOT_ENTRIES
+    }
+    canonical = set(_DEFAULT_FORBIDDEN_ROOT_ENTRIES)
+    try:
+        entries = sorted(
+            root_path.iterdir(),
+            key=lambda item: (
+                item.name.casefold(),
+                0 if item.name in canonical else 1,
+                item.name,
+            ),
+        )
+    except OSError as error:
+        _fail(f"Cannot enumerate directory {root_path}: {error}")
+    found: list[str] = []
+    seen: set[str] = set()
+    for entry in entries:
+        key = entry.name.casefold()
+        if key in targets and key not in seen:
+            seen.add(key)
+            found.append(entry.name)
+    return found
 
 
 __all__ = [
     "POLICY_TEMPLATE_VERSION",
     "audit_paths",
     "default_sections",
+    "detect_confusing_root_entries",
+    "is_legacy_v2_manifest",
     "scan_root",
     "validate_manifest",
 ]

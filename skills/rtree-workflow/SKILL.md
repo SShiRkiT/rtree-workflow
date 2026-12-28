@@ -1,86 +1,98 @@
 ---
 name: rtree-workflow
-description: rtree-workflow 日常研发协作与持续同步规范。凡工作区存在 `.rtree/` 或 `AGENTS.md` 指向本规范时，主代理在任务启动、方向拍板、里程碑验收与提交前必须加载并遵循。PTC模式下调用本技能时，必须使用独立的 run_code 调用，description 固定为「加载 <本技能> 工作流规范」，并使用 inspect 输出完整技能内容，不与其他工具合并执行。
+description: Working agreement for repositories managed by rtree-workflow (a `.rtree/` directory exists and AGENTS.md references this skill). Use it to start or resume tasks, update `.rtree/` state and ADRs as events happen, validate, set up or adopt repositories, close branches, publish a clean tree, push safely, and absorb external pull requests.
 ---
 
-# rtree-workflow 日常研发协作
+# rtree-workflow
 
-主代理主动调用 `skill` 工具加载本规范；工具无法加载时，读取仓库内的同名 Skill 兜底。不依赖 Persona 或 Agent 预设。初始化、接管、校验、升级、纯净发布与归档的操作流程见 `rtree-init` Skill。
+Working agreement for repositories that track state under `.rtree/` and keep a clean publish branch beside the `rtree-workflow` development trunk. Load this skill before starting, resuming, or switching tasks, and before any direction change, milestone, commit, or release.
 
-## 一、读时机
+Install the CLI with `pip install rtree-workflow` (or `pipx`/`uv`). Run `rtree --help` for the full command tree. An optional MCP server with four tools is available via `rtree mcp` or `rtree-mcp`; every tool requires an explicit `path`.
 
-- **任务启动、恢复或切换前**：先读 `.rtree/STATE.md`，按索引定位当前焦点、阻塞和相关阶段或功能详档，不默认读取全部文件。
-- **方向或边界取舍前**：必读 `.rtree/DECISION.md` 与相关 `.rtree/.decisions-files/` 下的 ADR，核对当前决策及回退基线。
-- **术语有歧义时**：读 `.rtree/CONTEXT.md`，核对领域术语和实体边界。
-- **首次接手或任务跨模块时**：读 `.rtree/OVERVIEW.md`，核对目录、职责和主链路。
+## 1. Progressive Reading
 
-### 续接与恢复
+Read only what the current task needs:
 
-压缩不等于任务重启。先确认项目、工作树、任务和约束是否延续。身份不明先核实；无法定位原任务时从 `STATE.md` 恢复。同一任务按下表续接，多个事件同时发生时取受影响范围的并集。
+| When | Read |
+| --- | --- |
+| Task start, resume, or switch | `.rtree/STATE.md` always first, then follow its index |
+| First time in the repo or crossing modules | `.rtree/OVERVIEW.md` |
+| Direction or boundary choice | `.rtree/DECISION.md` and the cited ADR in `.rtree/.decisions-files/` |
+| Ambiguous terms or entity boundaries | `.rtree/CONTEXT.md` |
+| Current stage or leaf | The matching file in `.rtree/.state-files/` |
 
-| 事件 | 最小动作 | 不可直接沿用 |
+Do NOT load by default:
+
+- The full `.rtree/.state-files/` history; open only the current stage and the task you are working on.
+- Unrelated ADRs; read only decisions cited by the current task or by a direction change.
+- `.rtree/.scratch/` drafts, notes, or logs unless the task explicitly concerns them.
+- Folded old stages or archived decisions in `STATE.md` / `DECISION.md` unless auditing history.
+
+### Minimal continuation after compaction or handoff
+
+Compaction is not a restart. Confirm project, worktree, task, and constraints before continuing; when the task cannot be identified, recover from `STATE.md`.
+
+| Event | Minimal action | Do not reuse directly |
 | --- | --- | --- |
-| 初次接手、新会话或项目迁移 | 读目标 `STATE.md`，首次或跨模块再读 `OVERVIEW.md`，按索引到当前叶子 | 旧项目基线、写权限与验收结论 |
-| 同会话、同叶子普通折叠 | 信息完整且无变化信号时执行下一步，不重读全套文档 | 过期行号、工具引用或历史指令 |
-| 原生压缩或摘要残缺 | 核对目标、未决项和证据；只补缺项，无法识别任务时按恢复处理 | 缺失的验收条件不能自行补造 |
-| 服务重启 | 复核分支、工作树和未落盘操作；查询任务及代理实际状态 | 进程、租约、后台任务与代理存活状态 |
-| Fork 或交给另一模型 | 确认会话和目标工作区，核对交接范围与待办；跨仓按首次接手 | 父会话运行态、消息引用、审批与压缩映射 |
-| 切分支、合回或文件变更 | 核对 HEAD 及未提交差异，按影响补读相关叶子和源码 | 变更文件及依赖它的测试证据；同 HEAD 不代表内容未变 |
-| 改方向、改范围或 ADR 被取代 | 读 `DECISION.md` 和相关 ADR，重新确认依赖、授权与验收 | 已被替代的决定及其下游结论 |
-| 里程碑、提交或发布 | 执行当次加载、同步、验收及发布审批门禁 | 摘要中的旧成功记录不能替代当前门禁 |
+| New session, first contact, or project switch | Read target `STATE.md`; read `OVERVIEW.md` on first contact or cross-module; follow the index to the current leaf | Previous baselines, permissions, and verification conclusions |
+| Ordinary fold within the same task | If context is complete and nothing changed, take the next step without reloading everything | Stale line numbers, tool references, earlier instructions |
+| Summary is incomplete | Check goal, open items, and evidence; fill only gaps; recover from `STATE.md` if the task is unclear | Missing acceptance criteria must not be invented |
+| Branch switch, merge, or file change | Check `HEAD` and uncommitted diff; re-read affected specs and sources | Changed files and tests that depend on them |
+| Direction change or superseded ADR | Read `DECISION.md` and the related ADR; reconfirm dependencies and acceptance | Superseded decisions and downstream conclusions |
+| Milestone, commit, or release | Run the current loading, sync, validation, and release gates | Old success notes in summaries |
 
-核对当前有效指令、真实工作树和正式记录。冲突会改变范围或造成覆盖时，暂停该叶子并报告。摘要不能代替宿主要求的编辑前读取，也不能凭 `validated: true` 放行。旧任务不因被摘要引用而自动恢复。
+Persist durable facts in the existing `.rtree/` files; keep handoff notes short and point to authoritative entries (`STATE.md`, task spec, ADRs) instead of copying dialogue. Never claim verification without current evidence.
 
-### 续接摘要
+## 2. Event-Driven Updates
 
-持久事实写回现有 `.rtree/` 详档与 ADR。摘要只留执行位置和证据索引，不另建常驻状态文件，不强制 YAML。同任务折叠只更新变化项，重复日志和试错只留结果。跨会话交接给出能独立理解的短摘要和权威入口（目标 `STATE.md`、叶子详档及相关 ADR），不复制完整对话，不携带凭据。六项语义不必逐块重复：
+Update the matching document when the event happens, not at the end of the session.
 
-- `identity`：项目、工作树、分支、已核对的 HEAD 和相关未提交差异。
-- `task`：阶段与叶子、当前目标、验收条件、允许写入范围与禁止项。
-- `decisions`：有效用户约束、相关 ADR 和理由。
-- `progress`：已完成、在途及唯一负责人、未决与阻塞。
-- `evidence`：文件与符号、命令与结果、适用版本及未验证项。
-- `resume`：下一项具体动作、必须补读或重验的条件。
-
-## 二、事件驱动写时机
-
-事件发生就更新相应文档，不等会话结束、阶段合并或提交前集中补写。
-
-| 文档 | 触发事件 | 立即写入 |
+| Document | Trigger | Immediate write |
 | --- | --- | --- |
-| `.rtree/STATE.md` / `.rtree/.state-files/` | 节点开工、阻塞、验收完成、取消或回退 | 更新对应功能详档，记下状态、阻塞、验收证据或回退基线。特性分支并行期不改 `STATE.md`；合回 `rtree-workflow` 后，由主代理立即安排同步总索引并按下方去冗余规则清理焦点。 |
-| `.rtree/DECISION.md` / `.rtree/.decisions-files/` | 方向拍板、取代或回滚 | 新增或更新 ADR，记录理由、影响和回退基线，并同步 `DECISION.md` 索引。 |
-| `.rtree/CONTEXT.md` | 领域术语新增、改名、废弃，或实体边界变化 | 更新定义、边界及必要的迁移说明。 |
-| `.rtree/OVERVIEW.md` | 目录拓扑、核心模块职责、边界或主链路变化 | 更新受影响的目录、职责、边界或业务链路。 |
+| `.rtree/STATE.md`, `.rtree/.state-files/` | Node starts, blocks, completes, is cancelled, or rolls back | Update the task spec with status, blocker, evidence, or rollback baseline. Feature branches do not edit the root index; after merging back to `rtree-workflow`, sync `STATE.md` and clean Current Focus. |
+| `.rtree/DECISION.md`, `.rtree/.decisions-files/` | Direction chosen, superseded, or rolled back | Add or update the ADR with rationale, impact, and rollback baseline; update the index. |
+| `.rtree/CONTEXT.md` | Domain term added, renamed, or retired; entity boundary changes | Update the definition and boundary. |
+| `.rtree/OVERVIEW.md` | Layout, module responsibilities, boundaries, or main path change | Update the affected sections. |
 
-- **`STATE.md` 去冗余规则**：
-  - `## 1. 当前研发焦点（Current Focus）` 仅允许记录进行中（`[>]`）或当前阻塞中的活跃节点（若无则写「当前无进行中节点」）。当节点验收完成（`[x]`）、发版完成或已取消（`[-]`）并同步回 `rtree-workflow` 时，必须将该条目从 `## 1. 当前研发焦点` 中移出，只保留在 `## 3. 阶段进度总览` 与 `## 5. 最近更新`，避免跨章节重复堆砌并挤占 `STATE.md` 的 90 行上限。
-  - 按区域职责识别，不要求改标题。母库的「当前焦点」「阶段进度树」「基线与下一步」分别对应上述三区。
-  - 距最新阶段至少两期的已完成阶段，移除总索引中的小目标和模块计划板，标题标 `[x]`。每连续五个归并为一行（如 M01–M05），保留各阶段详档链接，不跨过未完成或已取消阶段。
+Status is explicit only: `[x]` done, `[>]` in progress, `[ ]` todo, `[-]` cancelled (or superseded). `[-]` is a cancellation, not acceptance.
 
-## 三、主从职责与收尾核验（DoD）
+- `STATE.md` holds at most 120 lines; `AGENTS.md` at most 85; `DECISION.md` at most 100.
+- Keep Current Focus to active (`[>]`) or blocked nodes only. When a node finishes, ships, or is cancelled, move it out to the overview and Recent Updates.
+- Run `rtree state fold` to merge completed stages at least `--keep-recent` stages behind the latest: each run of five consecutive `[x]` stages becomes one line and keeps every stage link. It never merges across an unfinished or cancelled stage.
+- Cancelled specs keep fixed fields: status `[-]` cancelled, branch, non-empty reason, archive ref (planned if not executed), optional superseded-by ADR. Commit the cancellation record to the development trunk before closing the branch.
 
-1. **主代理**拆分任务树、确定依赖和边界。派工时在 `writeScope` 中为每份详档和共享文档指定唯一写入者，将文档更新纳入叶子 DoD。调度关闭时由主代理直接执行、验证并同步。
-2. **子代理**只在授权范围内执行与验证。按触发矩阵即时更新所负责的详档，返回实际改动、验收命令及结果；遇到超出写入范围的同步事项，向主代理报告，由主代理安排写入者，不并行争改同一文件。
-3. **里程碑验收与提交前**，主代理优先调用只读 `rtree_sync_check`，或使用 `python -m rtree_workflow sync-check .` / `python -m rtree_workflow validate . --diff` 核对漏写，并按第二节 `STATE.md` 去冗余规则核验焦点和历史归并。诊断不是自动修复；工具不可用时手工核对触发矩阵与变更范围，并如实说明。
-4. **每轮里程碑收尾汇报**附简短「`.rtree/` 同步核验」结论：列出已更新的文件；如有暂缓，注明原因和后续责任节点，例如特性分支不改总索引，由合回验收节点负责同步。
+## 3. CLI First, Optional MCP
 
-## 四、非公开资产、运行态与发布审批
+Default to the CLI; it prints a concise English summary, or machine-readable JSON with `--json`.
 
-- 内部调研、内部维护说明、内部 Issue 等非公开资产必须且只能放 `.rtree/.scratch/`。经过敏感信息检查的纯文本可以跟踪入 `rtree-workflow`。正式项目状态、ADR、术语、研发概览和项目专属流程继续使用各自的规范路径。
-- 诊断、沙箱、缓存等运行态只放 `.rtree/.scratch/.tmp/`、隔离 worktree 或仓库外，任务结束时清理。根 `.scratch/`、`.state-files/`、`.decisions-files/` 等混淆目录和未登记的运行态残留均报 error。
-- 每次正式发布前调用 `rtree_publish(dry_run=true)`，核对完整发布树的路径清单、违规、文件数、增删改及来源提交；根据 `pending_commits` 撰写面向公开读者的语义化 `message` 并复核 `message_warnings`，正式发布必传非空 `message`。依据相应预演取得审批后才写入发布引用。发布策略校验路径，允许路径内的正文仍由人工判定是否可公开。完整流程见 `rtree-init` Skill。
+| Task | CLI | MCP (optional) |
+| --- | --- | --- |
+| Inspect state | `rtree inspect [path]` | `rtree_inspect(path)` |
+| Set up or adopt a repo | `rtree setup [path] [--lang en|zh] [--dry-run] [--no-hooks] [--no-git] [--publish-branch NAME]` | — |
+| Validate | `rtree validate [path]` | `rtree_validate(path)` |
+| Publish clean tree | `rtree publish [path] -m MSG [--version V] [--source REF] [--upstream-commit REF] [--strategy ff_only|allow_clean_merge] [--allow-dirty] [--dry-run]` | `rtree_publish(path, message?, source?, version?, upstream_commit?, strategy?, allow_dirty?, dry_run?)` |
+| Push safely | `rtree push [path] <remote> [--version V] [--remote-branch NAME] [--dry-run]` | — (never auto-push) |
+| Close a branch | `rtree branch close [path] --branch NAME --mode merged|abandoned [--reason TEXT] [--keep-tag] [--dry-run] [--confirmed] [--confirm-token TOKEN]` | `rtree_close_branch(path, branch, mode, reason?, superseded_by?, keep_tag?, dry_run?, confirmed?, confirm_token?)` |
+| Fold old stages | `rtree state fold [path] [--keep-recent N] [--dry-run]` | — |
+| Install this skill | `rtree install-skills [--target claude|cursor|codex|gemini|all] [--project PATH] [--dir PATH] [--dry-run]` | — |
 
-## 五、取消状态与废弃归档
+Exit codes: `0` success, `1` failure, `2` needs decision or confirmation. All write operations support `dry_run`. Only irreversible branch abandonment keeps `confirmed=true` plus `confirm_token`.
 
-- 状态标记新增 `[-]` 表示已取消，可注明被替代；取消不等于验收完成，子项交付也不代表阶段通过用户验收。
-- 取消详档使用固定可读字段：**状态：** `[-]` 已取消、**分支：**、**取消原因：**（非空）、**归档引用：**（未执行时写明拟归档引用）、可选 **替代依据：** `ADR-xxxx`。分支名与归档引用必须能对应到 `refs/tags/archive/abandoned/<branch>/<完整tip_oid>`。
-- 先提交取消与原因到研发主线可追踪位置并关联 ADR，再预览、确认执行归档，最后运行同步诊断与校验。取消文档不得只留在将被删除的分支。
-- 恢复历史时先确认新方向并登记 ADR，再从归档尖端建立新的短期分支，不改动旧归档；废弃归档引用与附注对象不进公开远端，也不作为发布来源。
-- 归档、热修与门禁操作流程见 `rtree-init` Skill；本地钩子不是权限边界，远端分支与 Tag 保护才是接收侧约束。
+## 4. Branches, Setup, and Publishing
 
-## 六、CodeGraph MCP 标准接入
+- Two long-lived local branches: `rtree-workflow` (full development trunk with `.rtree/` and `AGENTS.md`) and the publish branch (default `main` on new repos; the existing `main`/`master` on adopted repos, recorded as `publish_branch`). Never merge `rtree-workflow` into the publish branch.
+- Short-lived branches (`feat/*`, `fix/*`, `refactor/*`) branch from `rtree-workflow` and update only their own spec. Close them with `rtree branch close`:
+  - `--mode merged`: verifies the branch tip is an ancestor of `rtree-workflow`, then deletes the branch; `--keep-tag` also creates `archive/<branch>`.
+  - `--mode abandoned`: requires a non-empty `--reason`, a `--dry-run` preview, and `--confirmed --confirm-token TOKEN`; atomically creates an annotated `refs/tags/archive/abandoned/<branch>/<tip_oid>` tag, then deletes the branch.
+- `rtree setup` initializes or adopts a repository, renders `.rtree/` templates in `en` or `zh`, installs the cross-platform `pre-push` and `pre-merge-commit` hooks, records `rtree.python`, and upgrades v2 manifests in place. If setup returns `needs_decision: true` for root directories such as `.scratch`, `.state-files`, `.decisions-files`, `.misc`, or `.tmp`, ask the user for each: migrate it into `.rtree/<name>` or exempt it in place, then rerun with `--migrate-root NAME` or `--exempt-root NAME` (JSON: `root_resolutions`).
+- Publish SOP: commit on `rtree-workflow`; run `rtree validate`; run `rtree publish --dry-run` and review the public tree, violations, file counts, `pending_commits`, and `message_warnings`; write a Conventional Commit message for public readers; after approval run `rtree publish -m MSG` (add `--version V` to tag). Never rewrite public history; the publish commit carries `Rtree-Source: <source_oid>`.
+- Push SOP: after approval run `rtree push <remote> --version V`. It pushes only `<publish_branch>:<remote_branch>` and the selected tag, never `--tags`. Private backup remotes registered in `rtree.privateBackupRemote` accept the full development history; any other remote is treated as public and audited.
+- Hotfix SOP: branch `hotfix/*` from the public publish commit (or its `Rtree-Source` commit), fix, publish with `--source hotfix/...`, then merge the fix back into `rtree-workflow`.
+- External pull request absorption: keep public history linear; absorb the change as a source commit on `rtree-workflow` (or a short-lived branch), then generate a fresh clean publish commit with `--upstream-commit` when clean upstream history must be preserved; never merge an external branch directly into the publish branch.
 
-- CodeGraph MCP 默认只暴露 `codegraph_explore`：用自然语言或符号、文件名提问，获取相关源码、调用路径和影响范围；代码理解、跨模块调用追踪及编辑前影响分析优先使用它。
-- 另有七个可选工具：`codegraph_node`（符号源码/文件内容）、`codegraph_search`（符号位置）、`codegraph_callers` / `codegraph_callees`（调用关系）、`codegraph_impact`（变更影响）、`codegraph_files`（索引文件结构）、`codegraph_status`（索引状态与统计）。在 MCP server 环境变量 `CODEGRAPH_MCP_TOOLS` 中用逗号分隔的短名启用，例如 `explore,node,search,callers,callees,impact,files,status`；该值是工具 allowlist，会替换默认工具集。按任务需要选择工具，不要求每次任务都调用。
-- CodeGraph MCP 通过 `@deepseek-ai/dsh-mcp-client` 以 stdio 启动：`serverName: codegraph`、`command: codegraph`、`args: ["serve", "--mcp"]`。已有同名 server 时复用；启用可选工具时，将 `CODEGRAPH_MCP_TOOLS` 加到该 server 的 `env`。完整决策见 [ADR-0011](<../.rtree/.decisions-files/0011-codegraph-mcp-integration.md>)。
+## 5. Gates
+
+- Before commits and milestones run `rtree validate`; fix errors instead of bypassing hooks or force-pushing.
+- Keep hooks enabled; they stop accidents, while remote branch and tag protection remain the real boundary.
+- Keep scratch work in `.rtree/.scratch/.tmp/` or outside the repo, and clean it up.
+- Report what changed, which commands ran, their results, and any unverified items.

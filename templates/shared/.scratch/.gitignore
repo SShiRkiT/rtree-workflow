@@ -1,0 +1,8 @@
+# Plain-text research notes and drafts may be tracked on rtree-workflow.
+# The patterns below ignore temporary output, archives, and secret material;
+# still review everything for sensitive data before committing.
+.tmp/
+*.log
+*.dump
+*.zip
+*.env

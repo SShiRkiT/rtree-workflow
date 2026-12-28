@@ -1,22 +1,9 @@
 {
+  "_comment": "Pure rtree-workflow stdio MCP config. Requires `pip install -e .` so `rtree-mcp` is on PATH. Alternative without install scripts: set \"command\": \"python\" and \"args\": [\"-m\", \"rtree_workflow\", \"mcp\"] (add PYTHONPATH pointing to your checkout's src if not installed). Every MCP tool requires an explicit absolute `path` argument; setup/push are CLI-only via `rtree`.",
   "mcpServers": {
-    "codegraph": {
-      "command": "codegraph",
-      "args": [
-        "serve",
-        "--mcp"
-      ]
-    },
     "rtree-workflow": {
-      "command": "python",
-      "args": [
-        "-m",
-        "rtree_workflow",
-        "mcp"
-      ],
-      "env": {
-        "PYTHONPATH": "/absolute/path/to/rtree-workflow/src"
-      }
+      "command": "rtree-mcp",
+      "args": []
     }
   }
 }

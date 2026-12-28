@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://rtree-workflow.dev/schema/manifest-policy-2.1.0.json",
-  "title": "rtree-workflow publish policy manifest",
+  "$id": "https://rtree-workflow.dev/schema/manifest-policy-3.0.0.json",
+  "title": "rtree-workflow publish policy manifest (v3)",
   "type": "object",
   "additionalProperties": true,
   "required": ["template_version", "publish_policy", "workspace_hygiene"],
   "properties": {
     "template_version": {
-      "const": "2.1.0"
+      "const": "3.0.0"
     },
     "publish_policy": {
       "type": "object",
@@ -34,15 +34,17 @@
     "workspace_hygiene": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["forbidden_root_entries", "registered_root_entries"],
+      "required": ["forbidden_root_entries", "exempt_root_entries"],
       "properties": {
         "forbidden_root_entries": {
           "type": "array",
-          "items": {"$ref": "#/$defs/rootEntry"}
+          "items": {"$ref": "#/$defs/rootEntry"},
+          "description": "Root entries protected by the hygiene scan; the five core entries must remain present."
         },
-        "registered_root_entries": {
+        "exempt_root_entries": {
           "type": "array",
-          "items": {"$ref": "#/$defs/rootEntry"}
+          "items": {"$ref": "#/$defs/rootEntry"},
+          "description": "Existing root entries the user chose to keep instead of migrating."
         }
       }
     }
