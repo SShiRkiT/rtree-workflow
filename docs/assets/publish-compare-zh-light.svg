@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 270" width="960" height="270" role="img" aria-label="发布前后对比：本地开发与公开仓库">
+<rect x="0" y="0" width="960" height="270" rx="0" fill="#FFFFFF"/>
+<rect x="24" y="18" width="380" height="234" rx="10" fill="#F8FAFC" stroke="#D8DEE6" stroke-width="1"/>
+<text x="44" y="50" font-family="'PingFang SC','Microsoft YaHei','Hiragino Sans GB','Noto Sans CJK SC',sans-serif" font-size="17" font-weight="700" fill="#1F2328">本地开发</text>
+<rect x="252" y="34" width="132" height="24" rx="12" fill="#EEF1F5" stroke="#D8DEE6" stroke-width="1"/>
+<text x="318" y="50.5" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="13" font-weight="500" fill="#57606A" text-anchor="middle">rtree-workflow</text>
+<text x="48" y="91" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="14" font-weight="600" fill="#1F2328">src/</text>
+<text x="158" y="91" font-family="'PingFang SC','Microsoft YaHei','Hiragino Sans GB','Noto Sans CJK SC',sans-serif" font-size="14" font-weight="400" fill="#57606A">项目代码</text>
+<text x="48" y="133" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="14" font-weight="600" fill="#1F2328">README.md</text>
+<text x="158" y="133" font-family="'PingFang SC','Microsoft YaHei','Hiragino Sans GB','Noto Sans CJK SC',sans-serif" font-size="14" font-weight="400" fill="#57606A">项目文档</text>
+<rect x="36" y="152" width="356" height="34" rx="6" fill="#FFF7ED"/>
+<text x="48" y="175" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="14" font-weight="600" fill="#C2410C">.rtree/</text>
+<text x="380" y="175" font-family="'PingFang SC','Microsoft YaHei','Hiragino Sans GB','Noto Sans CJK SC',sans-serif" font-size="14" font-weight="500" fill="#C2410C" text-anchor="end">自动移除</text>
+<rect x="36" y="194" width="356" height="34" rx="6" fill="#FFF7ED"/>
+<text x="48" y="217" font-family="'PingFang SC','Microsoft YaHei','Hiragino Sans GB','Noto Sans CJK SC',sans-serif" font-size="14" font-weight="600" fill="#C2410C">本地草稿 &amp; AI 规则</text>
+<text x="380" y="217" font-family="'PingFang SC','Microsoft YaHei','Hiragino Sans GB','Noto Sans CJK SC',sans-serif" font-size="14" font-weight="500" fill="#C2410C" text-anchor="end">自动移除</text>
+<rect x="414" y="96" width="132" height="30" rx="15" fill="#F0F9FF" stroke="#0284C7" stroke-width="1"/>
+<text x="480" y="115.5" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="13" font-weight="700" fill="#0369A1" text-anchor="middle">$ rtree publish</text>
+<line x1="424" y1="146" x2="536" y2="146" stroke="#0369A1" stroke-width="1.5"/>
+<path d="M536 141 L546 146 L536 151 Z" fill="#0369A1"/>
+<rect x="556" y="18" width="380" height="234" rx="10" fill="#F8FAFC" stroke="#059669" stroke-width="1"/>
+<text x="576" y="50" font-family="'PingFang SC','Microsoft YaHei','Hiragino Sans GB','Noto Sans CJK SC',sans-serif" font-size="17" font-weight="700" fill="#1F2328">公开仓库</text>
+<rect x="798" y="34" width="118" height="24" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="1"/>
+<text x="857" y="50.5" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="13" font-weight="700" fill="#047857" text-anchor="middle">远端 main</text>
+<text x="580" y="91" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="14" font-weight="600" fill="#1F2328">src/</text>
+<text x="690" y="91" font-family="'PingFang SC','Microsoft YaHei','Hiragino Sans GB','Noto Sans CJK SC',sans-serif" font-size="14" font-weight="400" fill="#57606A">项目代码</text>
+<text x="580" y="133" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="14" font-weight="600" fill="#1F2328">README.md</text>
+<text x="690" y="133" font-family="'PingFang SC','Microsoft YaHei','Hiragino Sans GB','Noto Sans CJK SC',sans-serif" font-size="14" font-weight="400" fill="#57606A">项目文档</text>
+</svg>

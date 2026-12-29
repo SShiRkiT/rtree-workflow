@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 270" width="960" height="270" role="img" aria-label="Before and after publishing: local dev versus public repo">
+<rect x="0" y="0" width="960" height="270" rx="0" fill="#0D1117"/>
+<rect x="24" y="18" width="380" height="234" rx="10" fill="#141922" stroke="#252E3B" stroke-width="1"/>
+<text x="44" y="50" font-family="'Segoe UI','-apple-system','Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="700" fill="#E6EDF3">Local dev</text>
+<rect x="252" y="34" width="132" height="24" rx="12" fill="#1C222B" stroke="#2D3644" stroke-width="1"/>
+<text x="318" y="50.5" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="13" font-weight="500" fill="#8B949E" text-anchor="middle">rtree-workflow</text>
+<text x="48" y="91" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="14" font-weight="600" fill="#E6EDF3">src/</text>
+<text x="158" y="91" font-family="'Segoe UI','-apple-system','Helvetica Neue',Arial,sans-serif" font-size="14" font-weight="400" fill="#8B949E">Source code</text>
+<text x="48" y="133" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="14" font-weight="600" fill="#E6EDF3">README.md</text>
+<text x="158" y="133" font-family="'Segoe UI','-apple-system','Helvetica Neue',Arial,sans-serif" font-size="14" font-weight="400" fill="#8B949E">Project docs</text>
+<rect x="36" y="152" width="356" height="34" rx="6" fill="#261A16"/>
+<text x="48" y="175" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="14" font-weight="600" fill="#F08A68">.rtree/</text>
+<text x="380" y="175" font-family="'Segoe UI','-apple-system','Helvetica Neue',Arial,sans-serif" font-size="14" font-weight="500" fill="#F08A68" text-anchor="end">Removed</text>
+<rect x="36" y="194" width="356" height="34" rx="6" fill="#261A16"/>
+<text x="48" y="217" font-family="'Segoe UI','-apple-system','Helvetica Neue',Arial,sans-serif" font-size="14" font-weight="600" fill="#F08A68">Local notes &amp; AI rules</text>
+<text x="380" y="217" font-family="'Segoe UI','-apple-system','Helvetica Neue',Arial,sans-serif" font-size="14" font-weight="500" fill="#F08A68" text-anchor="end">Removed</text>
+<rect x="414" y="96" width="132" height="30" rx="15" fill="#0E212E" stroke="#0284C7" stroke-width="1"/>
+<text x="480" y="115.5" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="13" font-weight="700" fill="#38BDF8" text-anchor="middle">$ rtree publish</text>
+<line x1="424" y1="146" x2="536" y2="146" stroke="#38BDF8" stroke-width="1.5"/>
+<path d="M536 141 L546 146 L536 151 Z" fill="#38BDF8"/>
+<rect x="556" y="18" width="380" height="234" rx="10" fill="#141922" stroke="#10B981" stroke-width="1"/>
+<text x="576" y="50" font-family="'Segoe UI','-apple-system','Helvetica Neue',Arial,sans-serif" font-size="17" font-weight="700" fill="#E6EDF3">Public repo</text>
+<rect x="798" y="34" width="118" height="24" rx="12" fill="#0F241D" stroke="#10B981" stroke-width="1"/>
+<text x="857" y="50.5" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="13" font-weight="700" fill="#34D399" text-anchor="middle">origin/main</text>
+<text x="580" y="91" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="14" font-weight="600" fill="#E6EDF3">src/</text>
+<text x="690" y="91" font-family="'Segoe UI','-apple-system','Helvetica Neue',Arial,sans-serif" font-size="14" font-weight="400" fill="#8B949E">Source code</text>
+<text x="580" y="133" font-family="'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="14" font-weight="600" fill="#E6EDF3">README.md</text>
+<text x="690" y="133" font-family="'Segoe UI','-apple-system','Helvetica Neue',Arial,sans-serif" font-size="14" font-weight="400" fill="#8B949E">Project docs</text>
+</svg>

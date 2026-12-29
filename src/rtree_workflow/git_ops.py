@@ -27,7 +27,12 @@ from .models import (
     WORKFLOW_REF,
     WorkflowError,
 )
-from .policy import audit_paths, scan_root, validate_manifest
+from .policy import (
+    audit_paths,
+    matches_deny_paths,
+    scan_root,
+    validate_manifest,
+)
 
 _GIT_OVERRIDES = (
     "GIT_COMMON_DIR", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
@@ -178,16 +183,23 @@ def _audit_tree_entries(
             path for path in entries
             if _path_root(path) != _WORKFLOW_METADATA_ROOT
             and not (path == _AGENTS_PATH and agents_state == "omitted")
+            and not matches_deny_paths(manifest, path)
         }
     else:
         paths = set(entries)
-    forbidden = manifest["workspace_hygiene"]["forbidden_root_entries"]
+    hygiene = manifest["workspace_hygiene"]
+    forbidden = hygiene["forbidden_root_entries"]
+    exempt = {
+        str(name).casefold() for name in hygiene["exempt_root_entries"]
+    }
     if forbidden:
         forbidden_folded = {str(name).casefold() for name in forbidden}
         occupied = {_path_root(path) for path in paths}
         paths.update(
             name for name in root_names
-            if name.casefold() in forbidden_folded and name not in occupied
+            if name.casefold() in forbidden_folded
+            and name.casefold() not in exempt
+            and name not in occupied
         )
     violations = audit_paths(
         manifest, sorted(paths), historical_exemption=historical_exemption,
@@ -389,6 +401,9 @@ class _TreeBatch:
         """Visit each request deduplicated tree and subtree layer by layer."""
         roots = list(dict.fromkeys(trees))
         violations: list[dict] = []
+        agents_denied = project_tree and matches_deny_paths(
+            manifest, _AGENTS_PATH
+        )
         for start in range(0, len(roots), _TREE_BATCH_SIZE):
             chunk = roots[start:start + _TREE_BATCH_SIZE]
             parsed = self._walk(chunk)
@@ -399,7 +414,10 @@ class _TreeBatch:
             for tree in chunk:
                 entries, root_names = self._entries_and_roots(tree, parsed)
                 agents = entries.get(_AGENTS_PATH)
-                if agents is not None and agents[1] == "blob":
+                if (
+                    agents is not None and agents[1] == "blob"
+                    and not agents_denied
+                ):
                     agents_oids.append(agents[2])
                 prepared.append((entries, root_names, tree))
             if agents_oids:
@@ -408,10 +426,13 @@ class _TreeBatch:
                 state = "absent"
                 agents = entries.get(_AGENTS_PATH)
                 if agents is not None and agents[1] == "blob":
-                    state, _ = _agents_state_from_blob(
-                        self._agents_blobs[agents[2]],
-                        project_tree=project_tree,
-                    )
+                    if agents_denied:
+                        state = "omitted"
+                    else:
+                        state, _ = _agents_state_from_blob(
+                            self._agents_blobs[agents[2]],
+                            project_tree=project_tree,
+                        )
                 violations.extend(_audit_tree_entries(
                     entries, root_names, manifest,
                     historical_exemption=historical_exemption,
@@ -472,9 +493,12 @@ def _text(root: Path, *args: str) -> str:
     return git(root, *args).decode("utf-8", errors="replace").rstrip("\r\n")
 
 
-def _git_with_index(root: Path, index: Path, *args: str) -> bytes:
+def _git_with_index(
+    root: Path, index: Path, *args: str, data: bytes | None = None,
+) -> bytes:
     result = _run_git(
-        root, list(args), extra_env={"GIT_INDEX_FILE": str(index)},
+        root, list(args), data=data,
+        extra_env={"GIT_INDEX_FILE": str(index)},
     )
     return _checked(result)
 
@@ -1119,10 +1143,13 @@ def audit_tree(
     agents_state = "absent"
     agents = entries.get(_AGENTS_PATH)
     if agents is not None and agents[1] == "blob":
-        blob = git(root, "cat-file", "blob", agents[2])
-        agents_state, _ = _agents_state_from_blob(
-            blob, project_tree=project_tree,
-        )
+        if project_tree and matches_deny_paths(manifest, _AGENTS_PATH):
+            agents_state = "omitted"
+        else:
+            blob = git(root, "cat-file", "blob", agents[2])
+            agents_state, _ = _agents_state_from_blob(
+                blob, project_tree=project_tree,
+            )
     return _audit_tree_entries(
         entries, root_names, manifest,
         historical_exemption=historical_exemption,
@@ -1436,15 +1463,23 @@ def _project_public_tree(
     root: Path,
     entries: dict[str, tuple[str, str, str]],
     reader: _TreeBatch,
-) -> tuple[dict[str, tuple[str, str, str]], str]:
-    """Remove .rtree/ and strip the managed block from root AGENTS.md."""
+    manifest: dict,
+) -> tuple[dict[str, tuple[str, str, str]], str, list[str]]:
+    """Build the public projection, excluding metadata and denied paths."""
     public = {
         path: entry for path, entry in entries.items()
         if _path_root(path) != _WORKFLOW_METADATA_ROOT
     }
+    excluded_paths = sorted(
+        path for path in public if matches_deny_paths(manifest, path)
+    )
+    for path in excluded_paths:
+        del public[path]
+    if _AGENTS_PATH in excluded_paths:
+        return public, "omitted", excluded_paths
     agents = public.get(_AGENTS_PATH)
     if agents is None or agents[1] != "blob":
-        return public, "absent"
+        return public, "absent", excluded_paths
     blob = reader.blobs([agents[2]])[agents[2]]
     state, sanitized = _agents_state_from_blob(blob, project_tree=True)
     if state == "omitted":
@@ -1458,7 +1493,7 @@ def _project_public_tree(
             root, "hash-object", "-w", "--stdin", data=sanitized,
         ).decode("ascii").strip()
         public[_AGENTS_PATH] = (agents[0], "blob", oid)
-    return public, state
+    return public, state, excluded_paths
 
 
 def publish_clean_tree(
@@ -1588,7 +1623,9 @@ def publish_clean_tree(
         result["parents"] = parents
         reader = _TreeBatch(root)
         candidate = tree_entries(root, source_oid)
-        public, agents_state = _project_public_tree(root, candidate, reader)
+        public, agents_state, excluded_paths = _project_public_tree(
+            root, candidate, reader, manifest,
+        )
         public_paths = sorted(public)
         violations = [
             {**item, "scope": "source"}
@@ -1644,6 +1681,7 @@ def publish_clean_tree(
             "policy_commit": workflow_oid,
             "paths": public_paths,
             "file_count": len(public_paths),
+            "excluded_paths": excluded_paths,
             "diff": delta,
             "violations": violations,
         }
@@ -1662,6 +1700,15 @@ def publish_clean_tree(
                 root, index, "rm", "--cached", "--force", "-r",
                 "--ignore-unmatch", "--", _WORKFLOW_METADATA_ROOT,
             )
+            if excluded_paths:
+                _git_with_index(
+                    root, index, "update-index", "--force-remove", "-z",
+                    "--stdin",
+                    data=b"".join(
+                        path.encode("utf-8") + b"\0"
+                        for path in excluded_paths
+                    ),
+                )
             if agents_state == "omitted":
                 _git_with_index(
                     root, index, "rm", "--cached", "--force",

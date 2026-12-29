@@ -99,7 +99,7 @@ rtree publish --dry-run
 
 With this entry in place:
 
-- `rtree publish` rejects any projected public tree containing `.codegraph/` and blocks public Markdown links pointing into it.
+- `rtree publish` excludes `.codegraph/` from the projected public tree and blocks public Markdown links pointing into it.
 - `pre-push` blocks direct pushes to unregistered (public) remotes whose commits contain `.codegraph/`.
 - Private backup remotes registered in `git config --local --get-all rtree.privateBackupRemote` still bypass content audit by design; `rtree push` always pushes the clean publish branch.
 
