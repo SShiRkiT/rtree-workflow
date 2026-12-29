@@ -32,6 +32,7 @@
 - `rtree-workflow` 为全量研发主线，跟踪项目本体、本 `AGENTS.md` 与 `.rtree/`。纯净发布分支（新仓默认 `main`，接管仓复用原 `main`/`master` 并记入 `publish_branch`）只含公开产品树并映射公开远端。
 - `feat/*`、`fix/*`、`refactor/*` 从 `rtree-workflow` 切出；并行期只更新各自的 `.rtree/.state-files/` 详档，由合回验收入口同步总索引。分支收尾统一使用 `rtree branch close`（`--mode merged` 或 `--mode abandoned`）。
 - 严禁将 `rtree-workflow` 合入发布分支或对外 `main`。用 `rtree publish` 发布（先运行 `rtree publish --dry-run` 预演），用 `rtree push <remote>` 推送；永远不要执行 `git push --tags`。
+- **母库特例（双线推送）**：本仓库为 `rtree-workflow` 母库，`repo-publish` 映射 `origin/main` 供普通用户安装使用，`rtree-workflow` 为全量研发主线供开发者查看研发历史与实践；每次发版均须推送双线：先用 `rtree publish` + `rtree push origin` 推送纯净 `main`，再执行 `git push origin rtree-workflow` 同步研发主线（`origin` 已登记在 `rtree.privateBackupRemote`），仍严禁执行 `git push --tags`。
 - 保持本地 `pre-push`、`pre-merge-commit` 钩子启用；钩子用于防误操作，真正的边界仍由远端分支与 Tag 保护承担。
 - 运行态缓存只放 `.rtree/.scratch/.tmp/` 或仓库外。仅保护 `.rtree/` 下的隐藏目录；不要在根目录创建 `.scratch/`、`.state-files/`、`.decisions-files/`、`.misc/` 或 `.tmp/`。
 
