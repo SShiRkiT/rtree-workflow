@@ -193,6 +193,41 @@ def test_path_policy_deny_and_allow_matching() -> None:
     ]
 
 
+def test_matches_deny_paths_helper() -> None:
+    manifest = _valid_manifest()
+    assert policy.matches_deny_paths(manifest, "AGENTS.md") is False
+    manifest["publish_policy"] = {
+        "deny_paths": [
+            "AGENTS.md", "docs/internal/**", "*.secret",
+            "internal/*/draft.md",
+        ],
+    }
+    assert policy.matches_deny_paths(manifest, "AGENTS.md") is True
+    assert policy.matches_deny_paths(manifest, "AGENTS.md.bak") is False
+    assert policy.matches_deny_paths(manifest, "docs/internal/a.md") is True
+    assert policy.matches_deny_paths(
+        manifest, "docs/internal/nested/a b.md"
+    ) is True
+    assert policy.matches_deny_paths(manifest, "docs/public/a.md") is False
+    assert policy.matches_deny_paths(manifest, "root.secret") is True
+    assert policy.matches_deny_paths(
+        manifest, "sub/root.secret"
+    ) is False
+    assert policy.matches_deny_paths(
+        manifest, "internal/v1/draft.md"
+    ) is True
+    assert policy.matches_deny_paths(
+        manifest, "internal/v1/other.md"
+    ) is False
+    assert policy.matches_deny_paths({}, "AGENTS.md") is False
+    assert policy.matches_deny_paths(
+        {"publish_policy": None}, "AGENTS.md"
+    ) is False
+    assert policy.matches_deny_paths(
+        {"publish_policy": {"deny_paths": [None]}}, "AGENTS.md"
+    ) is False
+
+
 def test_history_baseline_helper_boundaries() -> None:
     manifest = _valid_manifest()
     types = {BASELINE.lower(): "commit", TIP: "commit"}

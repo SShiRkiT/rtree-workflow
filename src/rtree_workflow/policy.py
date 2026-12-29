@@ -199,6 +199,20 @@ def _match_glob(pattern: str, path: str) -> bool:
     return match(0, 0)
 
 
+def matches_deny_paths(manifest: dict, path: str) -> bool:
+    """Return whether *path* matches any publish_policy.deny_paths glob."""
+    publish_policy = manifest.get("publish_policy")
+    if not isinstance(publish_policy, dict):
+        return False
+    deny_paths = publish_policy.get("deny_paths")
+    if not isinstance(deny_paths, list):
+        return False
+    return any(
+        isinstance(rule, str) and _match_glob(rule, path)
+        for rule in deny_paths
+    )
+
+
 def _path_root(path: str) -> str:
     return path.split("/", 1)[0]
 
@@ -368,6 +382,7 @@ __all__ = [
     "audit_paths",
     "default_sections",
     "detect_confusing_root_entries",
+    "matches_deny_paths",
     "scan_root",
     "validate_manifest",
 ]

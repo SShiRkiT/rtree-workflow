@@ -423,6 +423,9 @@ def _format_publish(result: _Json) -> list[str]:
         f"Pending commits: {len(result.get('pending_commits') or [])}",
     ]
     out.extend(_lines("Audit violations", audit.get("violations") or []))
+    out.extend(
+        _lines("Excluded paths", audit.get("excluded_paths") or [])
+    )
     out.extend(_lines("Dirty files", result.get("dirty_files") or []))
     if result.get("tags"):
         out.append(f"Tags:           {result['tags']}")
