@@ -3,3 +3,5 @@
 /skills/rtree-workflow/SKILL.md text eol=lf
 /.rtree/.scratch/.gitignore text eol=lf
 /.rtree/.manifest.json text eol=lf
+# Exclude scaffold templates from GitHub Linguist language statistics.
+templates/** linguist-detectable=false
