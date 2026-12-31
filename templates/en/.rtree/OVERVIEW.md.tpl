@@ -29,8 +29,8 @@ file-repo.
 
 [Describe top-level entry points, generated artifacts, and boundaries that must not be crossed.]
 
-- Keep non-public research, maintenance notes, and internal issues only in [.scratch/](<.scratch/>); reviewed plain text may be tracked on `rtree-workflow`. Formal state and ADRs use their canonical paths.
-- Keep runtime scratch in `.rtree/.scratch/.tmp/` or outside the repository and clean it up when done. Root-level `.scratch/`, `.state-files/`, `.decisions-files/`, `.misc/`, and `.tmp/` are blocked unless explicitly exempted.
+- Keep non-public research, maintenance notes, and internal issues in [.scratch/](<.scratch/>) under `.rtree/`; reviewed plain text may be tracked on `rtree-workflow`. Formal state and ADRs use their canonical paths.
+- Keep runtime scratch in `.rtree/.scratch/.tmp/` or outside the repository and clean it up when done.
 
 ## 4. Core Data Flow and Main Path
 
@@ -49,13 +49,13 @@ entry → input validation → domain logic → storage or external dependency �
 
 ## 6. rtree-workflow Sync and Responsibilities
 
-The working agreement lives in the `rtree-workflow` skill, distributed by `rtree install-skills`. Update `.rtree/` as events happen instead of batching updates before a commit. Run `rtree validate` before committing, preview releases with `rtree publish --dry-run`, and publish only after confirmation; allowed paths still need human review of their content.
+The working agreement lives in the `rtree-workflow` skill, distributed for the active host only with `rtree install-skills --target <claude|cursor|codex|gemini>`. Update `.rtree/` at meaningful transitions instead of making empty edits for trivial fixes. Run `rtree validate` before committing, run `rtree audit` at milestones, preview releases with `rtree publish --dry-run`, and publish or push only after user confirmation.
 
 | Document | When to read | When to write |
 | --- | --- | --- |
-| `STATE.md` / `.state-files/` | On task start, resume, or switch; read the relevant spec when working on a stage or leaf. | Immediately when a node starts, blocks, completes, is cancelled, or rolls back; feature branches leave the root index unchanged and sync `STATE.md` after merging back to `rtree-workflow`. |
-| `DECISION.md` / `.decisions-files/` | Before choosing or changing direction; when tracing why a decision was made. | Immediately add or update the ADR and index when a direction is decided, superseded, or rolled back. |
-| `CONTEXT.md` | When terminology or entity boundaries are unclear. | Immediately when a domain term is added, renamed, or retired, or an entity boundary changes. |
-| `OVERVIEW.md` | On first contact or when crossing modules. | Immediately when directory layout, module responsibilities, boundaries, or the main path change. |
+| `STATE.md` / `.state-files/` | On task start, resume, or switch; read the relevant spec when working on a stage or leaf. | Update specs at start, blocked, done, or cancelled transitions. Feature branches edit only their own specs; the main agent syncs `STATE.md` on merge back to `rtree-workflow` or session handoff. |
+| `DECISION.md` / `.decisions-files/` | Before choosing or changing direction; when tracing why a decision was made. | Add or update the ADR and index when a direction is decided, superseded, or rolled back; never erase decision history. |
+| `CONTEXT.md` | When terminology or entity boundaries are unclear. | When a domain term is added, renamed, or retired, or an entity boundary changes. |
+| `OVERVIEW.md` | On first contact or when crossing modules. | When directory layout, module responsibilities, boundaries, or the main path change. |
 
-The main agent assigns a single writer per document and includes `.rtree/` updates in each task's Definition of Done; subagents update only their authorized scope and report evidence back.
+The main agent assigns a single writer per document and includes meaningful `.rtree/` updates in each task's Definition of Done; subagents update only their authorized scope and report evidence back.

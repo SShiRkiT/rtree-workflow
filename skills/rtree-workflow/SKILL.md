@@ -5,94 +5,76 @@ description: Working agreement for repositories managed by rtree-workflow (a `.r
 
 # rtree-workflow
 
-Working agreement for repositories that track state under `.rtree/` and keep a clean publish branch beside the `rtree-workflow` development trunk. Load this skill before starting, resuming, or switching tasks, and before any direction change, milestone, commit, or release.
+Working agreement for repositories that track state in `.rtree/` on `rtree-workflow` and publish a clean product tree from a separate publish branch (default `main`). Load this skill before starting, resuming, or switching tasks, and before direction changes, milestones, commits, or releases.
 
-Install the CLI from GitHub with `uv tool install git+https://github.com/SShiRkiT/rtree-workflow.git` (or `pipx`/`pip`). Run `rtree --help` for the full command tree. An optional MCP server with four tools is available via `rtree mcp` or `rtree-mcp`; every tool requires an explicit `path`.
+Install the CLI from GitHub with `uv tool install git+https://github.com/SShiRkiT/rtree-workflow.git` (or `pipx`/`pip`). Run `rtree --help` for the full command tree.
 
-## 1. Progressive Reading
+## 1. Progressive Disclosure & Continuity
 
-Read only what the current task needs:
-
-| When | Read |
-| --- | --- |
-| Task start, resume, or switch | `.rtree/STATE.md` always first, then follow its index |
-| First time in the repo or crossing modules | `.rtree/OVERVIEW.md` |
-| Direction or boundary choice | `.rtree/DECISION.md` and the cited ADR in `.rtree/.decisions-files/` |
-| Ambiguous terms or entity boundaries | `.rtree/CONTEXT.md` |
-| Current stage or leaf | The matching file in `.rtree/.state-files/` |
+1. Start or resume any task from `.rtree/STATE.md`, opening only the active stage/feature doc needed.
+2. Check `.rtree/DECISION.md` and the relevant ADR before changing architecture or direction.
+3. After compaction or a new session, run `git status` to verify workspace reality and continue from `.rtree/STATE.md`—never reconstruct state from memory.
 
 Do NOT load by default:
 
-- The full `.rtree/.state-files/` history; open only the current stage and the task you are working on.
-- Unrelated ADRs; read only decisions cited by the current task or by a direction change.
-- `.rtree/.scratch/` drafts, notes, or logs unless the task explicitly concerns them.
-- Folded old stages or archived decisions in `STATE.md` / `DECISION.md` unless auditing history.
+- The full `.rtree/.state-files/` history; open only the current stage and active task spec.
+- Unrelated ADRs under `.rtree/.decisions-files/` or drafts under `.rtree/.scratch/`.
 
-### Minimal continuation after compaction or handoff
+Read `OVERVIEW.md` on first contact or cross-module work, and `CONTEXT.md` when domain terms are ambiguous.
 
-Compaction is not a restart. Confirm project, worktree, task, and constraints before continuing; when the task cannot be identified, recover from `STATE.md`.
+## 2. Daily Hygiene
 
-| Event | Minimal action | Do not reuse directly |
-| --- | --- | --- |
-| New session, first contact, or project switch | Read target `STATE.md`; read `OVERVIEW.md` on first contact or cross-module; follow the index to the current leaf | Previous baselines, permissions, and verification conclusions |
-| Ordinary fold within the same task | If context is complete and nothing changed, take the next step without reloading everything | Stale line numbers, tool references, earlier instructions |
-| Summary is incomplete | Check goal, open items, and evidence; fill only gaps; recover from `STATE.md` if the task is unclear | Missing acceptance criteria must not be invented |
-| Branch switch, merge, or file change | Check `HEAD` and uncommitted diff; re-read affected specs and sources | Changed files and tests that depend on them |
-| Direction change or superseded ADR | Read `DECISION.md` and the related ADR; reconfirm dependencies and acceptance | Superseded decisions and downstream conclusions |
-| Milestone, commit, or release | Run the current loading, sync, validation, and release gates | Old success notes in summaries |
+- Update `.rtree/.state-files/` specs at meaningful state transitions (start, blocked, done, cancelled) and sync `STATE.md` when merging back to `rtree-workflow` or handing off sessions—do not make empty `.rtree/` edits for trivial one-line fixes.
+- Status markers: `[x]` done, `[>]` in progress, `[ ]` todo, `[-]` cancelled. Keep Current Focus to active (`[>]`) or blocked nodes only.
+- For cancellation, mark `[-]` with a reason in the spec and archive with `rtree branch close --mode abandoned --reason "..." --yes`.
+- Soft line guidelines (warnings, not hard errors): `AGENTS.md` managed block `<=85`, `STATE.md` `<=120`, `DECISION.md` `<=100`.
+- Never delete ADR history; mark superseded ADRs and cross-link successors. Update `DECISION.md`, `OVERVIEW.md`, or `CONTEXT.md` when direction, boundaries, or domain terms change.
+- Keep short-lived branches (`feat/*`, `fix/*`, `refactor/*`) rooted at `rtree-workflow`. Never merge `rtree-workflow` into the publish branch.
+- Keep `pre-push` and `pre-merge-commit` hooks enabled. Put scratch work in `.rtree/.scratch/.tmp/` or outside the repo.
 
-Persist durable facts in the existing `.rtree/` files; keep handoff notes short and point to authoritative entries (`STATE.md`, task spec, ADRs) instead of copying dialogue. Never claim verification without current evidence.
+## 3. Commit & Publish Messages
 
-## 2. Event-Driven Updates
+For both development `git commit` and public `rtree publish`, the Agent automatically drafts and applies a structured message grounded in the task and actual diff (for publish, based on `pending_commits` and public diff):
 
-Update the matching document when the event happens, not at the end of the session.
+- Line 1: `<=72`-char Conventional Commit summary (`<type>(<scope>): <summary>`).
+- Blank line + 2–6 `- <change>` bullet points (public release messages describe user-facing changes only and never expose internal `.rtree/` metadata).
+- Pass multi-line messages to `rtree publish` via repeated `-m "<subject>" -m "- <change>"` or `-F -` (HEREDOC/stdin).
 
-| Document | Trigger | Immediate write |
-| --- | --- | --- |
-| `.rtree/STATE.md`, `.rtree/.state-files/` | Node starts, blocks, completes, is cancelled, or rolls back | Update the task spec with status, blocker, evidence, or rollback baseline. Feature branches do not edit the root index; after merging back to `rtree-workflow`, sync `STATE.md` and clean Current Focus. |
-| `.rtree/DECISION.md`, `.rtree/.decisions-files/` | Direction chosen, superseded, or rolled back | Add or update the ADR with rationale, impact, and rollback baseline; update the index. |
-| `.rtree/CONTEXT.md` | Domain term added, renamed, or retired; entity boundary changes | Update the definition and boundary. |
-| `.rtree/OVERVIEW.md` | Layout, module responsibilities, boundaries, or main path change | Update the affected sections. |
+## 4. Exact v4.0.0 CLI Reference
 
-Status is explicit only: `[x]` done, `[>]` in progress, `[ ]` todo, `[-]` cancelled (or superseded). `[-]` is a cancellation, not acceptance.
+Pass `--json` for machine-readable output. Exit codes: `0` ok (including `--dry-run`), `1` error, `2` confirmation or target selection required.
 
-- `STATE.md` holds at most 120 lines; `AGENTS.md` at most 85; `DECISION.md` at most 100.
-- Keep Current Focus to active (`[>]`) or blocked nodes only. When a node finishes, ships, or is cancelled, move it out to the overview and Recent Updates.
-- Run `rtree state fold` to merge completed stages at least `--keep-recent` stages behind the latest: each run of five consecutive `[x]` stages becomes one line and keeps every stage link. It never merges across an unfinished or cancelled stage.
-- Cancelled specs keep fixed fields: status `[-]` cancelled, branch, non-empty reason, archive ref (planned if not executed), optional superseded-by ADR. Commit the cancellation record to the development trunk before closing the branch.
+- Inspect: `rtree inspect [path] --json`
+- Setup or adopt: `rtree setup [path] [--lang en|zh] [--dry-run] --json`
+- Validate: `rtree validate [path] --json`
+- Reverse audit: `rtree audit [path] [--limit N] --json`
+- Publish preview: `rtree publish [path] --dry-run --json` → after user approval: `rtree publish [path] -m "<subject>" -m "- <item>" [--merge-pr <ref>]... [--version vX.Y.Z]` (or `-F <file|->`; `--merge-pr` is repeatable for Octopus merge)
+- Push: `rtree push [path] <remote> [--remote-branch BRANCH] [--version vX.Y.Z]` (always ask user first; never `--force` or `--tags`).
+- Close branch (merged): `rtree branch close [path] <branch> --mode merged [--keep-tag]`
+- Close branch (abandoned): `rtree branch close [path] <branch> --mode abandoned --reason "..." --dry-run` → rerun with `--yes`.
+- Install skill: `rtree install-skills --target <claude|cursor|codex|gemini>` (install for the active agent host only; never default to `--target all`).
 
-## 3. CLI First, Optional MCP
+## 5. Publish & Push SOP
 
-Default to the CLI; it prints a concise English summary, or machine-readable JSON with `--json`.
+1. Wrap up: sync meaningful `.rtree/` facts, close merged short-lived branches with `rtree branch close --mode merged`, commit on `rtree-workflow`, and run `rtree validate`.
+2. Preview: run `rtree publish --dry-run --json` and review the public tree, excluded paths, violations, and `pending_commits`. The managed block in `AGENTS.md` is stripped automatically; prose outside it is preserved.
+3. Publish: after user approval, run `rtree publish` with the structured message and optional `--version vX.Y.Z`. Never rewrite public history.
+4. Push: only after explicit user approval, run `rtree push <remote>` to push the publish branch (and selected tag). Never use `git push --tags` or `--force`.
 
-| Task | CLI | MCP (optional) |
-| --- | --- | --- |
-| Inspect state | `rtree inspect [path]` | `rtree_inspect(path)` |
-| Set up or adopt a repo | `rtree setup [path] [--lang en\|zh] [--dry-run] [--no-hooks] [--no-git] [--publish-branch NAME] [--migrate-root NAME] [--exempt-root NAME]` | — |
-| Validate | `rtree validate [path]` | `rtree_validate(path)` |
-| Publish clean tree | `rtree publish [path] -m MSG [--version V] [--source REF] [--upstream-commit REF] [--strategy ff_only\|allow_clean_merge] [--allow-dirty] [--dry-run]` | `rtree_publish(path, message?, source?, version?, upstream_commit?, strategy?, allow_dirty?, dry_run?)` |
-| Push safely | `rtree push [path] <remote> [--version V] [--remote-branch NAME] [--dry-run]` | — (never auto-push) |
-| Close a branch | `rtree branch close [path] --branch NAME --mode merged\|abandoned [--reason TEXT] [--superseded-by ADR] [--keep-tag] [--dry-run] [--confirmed] [--confirm-token TOKEN]` | `rtree_close_branch(path, branch, mode, reason?, superseded_by?, keep_tag?, dry_run?, confirmed?, confirm_token?)` |
-| Fold old stages | `rtree state fold [path] [--keep-recent N] [--dry-run]` | — |
-| Install this skill | `rtree install-skills [--target claude\|cursor\|codex\|gemini\|all] [--project PATH] [--dir PATH] [--dry-run]` | — |
+## 6. External PR Absorption
 
-Exit codes: `0` success (including successful `--dry-run` previews that need no user decision), `1` failure or validation error, `2` needs decision or confirmation (check `needs_decision` / `needs_confirmation` in `--json` output). All write operations support `dry_run`. Only irreversible branch abandonment keeps `confirmed=true` plus `confirm_token`.
+Both paths preserve GitHub's purple `Merged` badge on the pull request:
 
-## 4. Branches, Setup, and Publishing
+- **Path A (Review/edit/test locally first):** fetch the PR (`gh pr checkout <N>` or `git fetch origin pull/<N>/head:pr-<N>`), integrate the code onto `rtree-workflow` (`cherry-pick`, `merge --squash`, or `merge`), verify tests, then publish with `rtree publish --merge-pr <pr-ref> -m "..." -m "- ..."` and `rtree push origin` → GitHub automatically marks the PR purple `Merged`. `--merge-pr` can be repeated (e.g., `--merge-pr pr-42 --merge-pr pr-43`): a single PR creates a two-parent merge commit, multiple PRs create a native Git Octopus merge, and one push marks all corresponding PRs purple `Merged`.
+- **Path B (Merge directly in GitHub UI):** click Merge on GitHub (PR turns purple `Merged`), then locally `git fetch origin`, fast-forward the local publish branch to `origin/<remote_branch>`, and sync the diff (`cherry-pick`) back onto `rtree-workflow` before the next publish.
 
-- Two long-lived local branches: `rtree-workflow` (full development trunk with `.rtree/` and `AGENTS.md`) and the publish branch (default `main` on new repos; the existing `main`/`master` on adopted repos, recorded as `publish_branch`). Never merge `rtree-workflow` into the publish branch.
-- Short-lived branches (`feat/*`, `fix/*`, `refactor/*`) branch from `rtree-workflow` and update only their own spec. Close them with `rtree branch close`:
-  - `--mode merged`: verifies the branch tip is an ancestor of `rtree-workflow`, then deletes the branch; `--keep-tag` also creates `archive/<branch>`.
-  - `--mode abandoned`: requires a non-empty `--reason`, a `--dry-run` preview, and `--confirmed --confirm-token TOKEN`; atomically creates an annotated `refs/tags/archive/abandoned/<branch>/<tip_oid>` tag, then deletes the branch.
-- `rtree setup` initializes or adopts a repository, renders `.rtree/` templates in `en` or `zh`, installs the cross-platform `pre-push` and `pre-merge-commit` hooks, and records `rtree.python`. If setup returns `needs_decision: true` for root directories such as `.scratch`, `.state-files`, `.decisions-files`, `.misc`, or `.tmp`, ask the user for each: migrate it into `.rtree/<name>` or exempt it in place, then rerun with `--migrate-root NAME` or `--exempt-root NAME` (JSON: `root_resolutions`).
-- Publish SOP: before publishing, even when the user only says "release" or "push", proactively check whether recent work still needs wrap-up: record durable facts in `.rtree/` (`STATE.md`, task specs, and ADRs), run `rtree state fold` when old completed stages exceed the limit, close merged short-lived branches (`rtree branch close --mode merged`), commit to `rtree-workflow`, and confirm `rtree validate` passes. Then run `rtree publish --dry-run` and review the public tree, `excluded_paths`, violations, file counts, `pending_commits`, and `message_warnings`; paths configured in `publish_policy.deny_paths` (including an explicitly listed `AGENTS.md`) are automatically excluded from the projected public tree. Write a Conventional Commit message for public readers; after approval run `rtree publish -m MSG` (add `--version V` to tag). Never rewrite public history; the publish commit carries `Rtree-Source: <source_oid>`.
-- Push SOP: after approval run `rtree push <remote> --version V`. It pushes only `<publish_branch>:<remote_branch>` and the selected tag, never `--tags`. Private backup remotes registered in `rtree.privateBackupRemote` accept the full development history; any other remote is treated as public and audited.
-- Hotfix SOP: branch `hotfix/*` from the public publish commit (or its `Rtree-Source` commit), fix, publish with `--source hotfix/...`, then merge the fix back into `rtree-workflow`.
-- External pull request absorption: keep public history linear; absorb the change as a source commit on `rtree-workflow` (or a short-lived branch), then generate a fresh clean publish commit with `--upstream-commit` when clean upstream history must be preserved; never merge an external branch directly into the publish branch.
+Boundary cases: if an external PR carries `.rtree/` so Path A cannot be used, a maintainer may delete `.rtree/` on the PR branch first (if maintainer edits are allowed) and then click Squash and merge on GitHub; on dual-branch public repos, if someone opens a PR accidentally based on `rtree-workflow`, simply change the PR's base branch to `rtree-workflow` and merge.
 
-## 5. Gates
+## 7. Reverse Audit & Prune
 
-- Before commits and milestones run `rtree validate`; fix errors instead of bypassing hooks or force-pushing.
-- Keep hooks enabled; they stop accidents, while remote branch and tag protection remain the real boundary.
-- Keep scratch work in `.rtree/.scratch/.tmp/` or outside the repo, and clean it up.
-- Report what changed, which commands ran, their results, and any unverified items.
+Trigger at milestone completion, after fixing a non-trivial pitfall, or when the user asks to audit/prune `.rtree/`.
+
+1. Run `rtree audit --json` to gather line counts, unindexed ADRs, broken links, stale state docs, recent `fix`/`revert`/`refactor` commits, `.scratch/` notes, and revised ADRs.
+2. Cross-check recent pitfalls and newer decisions against older ADR bodies; add current-boundary notes or mark superseded clauses so new sessions are not misled.
+3. Trim stale entries in `STATE.md` and align `OVERVIEW.md` / `CONTEXT.md` with current code reality.
+4. Present a concise delete/supersede/update table for user confirmation before committing (never silently erase decision history).

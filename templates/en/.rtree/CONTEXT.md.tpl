@@ -1,6 +1,6 @@
 # {{PROJECT_NAME}} · Domain Model and Glossary
 
-Record only domain concepts, identity boundaries, and shared vocabulary. Leave implementation plans, progress, and technology choices elsewhere. Pick one standard term per concept and define what it is in one or two sentences.
+Record only domain concepts, identity boundaries, and shared vocabulary. Leave implementation plans, progress, and technology choices elsewhere. Pick one standard term per concept and define what it is in one or two sentences. Update it when a domain term is added, renamed, or retired, or an entity boundary changes.
 
 ## 1. Shared Vocabulary
 

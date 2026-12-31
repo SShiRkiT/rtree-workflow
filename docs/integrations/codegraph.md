@@ -1,10 +1,10 @@
-# Optional Integration: CodeGraph
+# Optional CodeGraph Integration
 
-[Back to README](../../README.md) · [MCP configuration example](../../mcp-config.example.json)
+[Back to README](../../README.md)
 
-`rtree-workflow` does not bundle, install, or enable CodeGraph by default. CodeGraph is a separate code-intelligence tool (local symbol index plus an optional MCP server) that some teams like to run alongside their coding agent. You can adopt `rtree-workflow` without it; nothing in `rtree setup`, `rtree validate`, or the `rtree-workflow` skill requires it.
+`rtree-workflow` does not bundle, install, or enable CodeGraph by default. CodeGraph is a separate code-intelligence tool (local symbol index plus an optional MCP server) that some teams run alongside their coding agent. You can adopt `rtree-workflow` without it; nothing in `rtree setup`, `rtree validate`, or the `rtree-workflow` skill requires it.
 
-If you want to use CodeGraph in a repository managed by `rtree-workflow`, configure the three pieces below manually.
+If you want to use CodeGraph in a repository managed by `rtree-workflow`, configure the pieces below manually.
 
 ## 1. Install CodeGraph and build the local index
 
@@ -17,16 +17,13 @@ If you want to use CodeGraph in a repository managed by `rtree-workflow`, config
 
    This creates a `.codegraph/` directory at the repository root containing the local index and metadata. Regenerate or refresh it as your codebase changes, following CodeGraph's own commands.
 
-## 2. Add the CodeGraph MCP server to your client
+## 2. Add `codegraph serve --mcp` to your Coding Agent host
 
-Start from your normal MCP configuration. Keep the `rtree-workflow` server from [mcp-config.example.json](../../mcp-config.example.json) if you also use rtree's optional MCP tools, and add a separate `codegraph` entry:
+In your Coding Agent host's MCP configuration file, add a `codegraph` server entry running `codegraph serve --mcp`:
 
 ```json
 {
   "mcpServers": {
-    "rtree-workflow": {
-      "command": "rtree-mcp"
-    },
     "codegraph": {
       "command": "codegraph",
       "args": ["serve", "--mcp"]
@@ -35,7 +32,7 @@ Start from your normal MCP configuration. Keep the `rtree-workflow` server from 
 }
 ```
 
-Restart your MCP client after saving the configuration. CodeGraph runs its own MCP server process independently of `rtree-workflow`; the 4-tool `rtree-workflow` MCP server is unchanged.
+Restart your Coding Agent client after saving the configuration. CodeGraph runs independently as its own external process alongside `rtree-workflow`'s CLI.
 
 ## 3. Optional environment variable: `CODEGRAPH_MCP_TOOLS`
 
@@ -61,9 +58,9 @@ Replace `<comma-separated-tool-names>` with the exact tool names supported by yo
 
 ## 4. Keep `.codegraph/` out of public releases
 
-`rtree-workflow` ships with `publish_policy.deny_paths` set to `[]`, so `.codegraph/` is **not** excluded automatically.
+`rtree-workflow` ships with `publish_policy.deny_paths` set to `[]`, so `.codegraph/` is **not** excluded automatically until you declare it.
 
-You should normally also ignore `.codegraph/` in `.gitignore` so the generated index is never committed. If `.codegraph/` is tracked in your `rtree-workflow` branch, or if you want an extra deterministic guard against pushing index files to a public remote, add it explicitly to `publish_policy.deny_paths` in `.rtree/.manifest.json`:
+Ignore `.codegraph/` in `.gitignore` so the generated index is never committed. If `.codegraph/` is tracked in your `rtree-workflow` branch, or if you want an extra deterministic guard when projecting public releases, add `".codegraph/**"` to `publish_policy.deny_paths` in `.rtree/.manifest.json`:
 
 ```json
 {
@@ -97,15 +94,15 @@ rtree validate
 rtree publish --dry-run
 ```
 
-With this entry in place:
+With `".codegraph/**"` in `publish_policy.deny_paths`:
 
-- `rtree publish` excludes `.codegraph/` from the projected public tree and blocks public Markdown links pointing into it.
+- `rtree publish` automatically strips `.codegraph/` from the projected public tree and blocks public Markdown links pointing into it.
 - `pre-push` blocks direct pushes to unregistered (public) remotes whose commits contain `.codegraph/`.
 - Private backup remotes registered in `git config --local --get-all rtree.privateBackupRemote` still bypass content audit by design; `rtree push` always pushes the clean publish branch.
 
 ## Removing the integration later
 
-1. Remove the `codegraph` block from your MCP client config and restart the client.
+1. Remove the `codegraph` block from your Coding Agent host's MCP config and restart the client.
 2. Remove `".codegraph/**"` from `publish_policy.deny_paths` in `.rtree/.manifest.json` (or leave it — keeping the exclusion is harmless if the directory no longer exists).
 3. Delete the local `.codegraph/` directory and its `.gitignore` entry if you no longer use CodeGraph.
 4. Run `rtree validate` to confirm everything is clean.

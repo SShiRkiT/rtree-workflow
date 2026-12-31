@@ -4,7 +4,7 @@
 
 Before choosing a direction (why A instead of B), or before reversing a direction and restarting from a baseline, check both the active and archived tables. Confirm the premises, rejected alternatives, and rollback baseline of similar decisions, then read the linked ADR.
 
-Create each new decision as a numbered ADR under `.decisions-files/` and register it with a relative link. ADRs in the active table should be `Accepted`; when a decision is superseded, deprecated, or rolled back, update the ADR status, move the index row to the archive table, and record the successor ADR (if any). Never delete decision history. Keep this index within 100 lines.
+Create each new decision as a numbered ADR under `.decisions-files/` and register it with a relative link. ADRs in the active table should be `Accepted`; when a decision is superseded, deprecated, or rolled back, update the ADR status, move the index row to the archive table, and record the successor ADR (if any). Never delete decision history; add current-boundary notes to old ADRs if later evidence narrows their scope. Keep this index within 100 lines (soft guideline, warnings only).
 
 ## 2. Active Decisions
 

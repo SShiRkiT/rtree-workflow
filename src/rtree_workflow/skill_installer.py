@@ -266,7 +266,16 @@ def install_skills(
         project = _normalize_root(project_root, "project_root")
         custom = _normalize_root(custom_dir, "custom_dir")
         if not selected and custom is None:
-            selected = list(SUPPORTED_TARGETS)
+            return {
+                "ok": False,
+                "needs_decision": True,
+                "error": (
+                    "Specify --target <claude|cursor|codex|gemini|all> or "
+                    "--dir <path>."
+                ),
+                "installed": [],
+                "skipped": [],
+            }
         source = canonical_skill_path()
         payload, digest = _canonical_payload(source)
         plan = _build_plan(selected, project, custom)
