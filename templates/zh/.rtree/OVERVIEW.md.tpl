@@ -29,8 +29,8 @@ file-repo.
 
 [补充各顶层入口、生成物与禁止跨模块依赖的边界。]
 
-- 内部调研、内部维护说明、内部 Issue 等非公开资产必须且只能放 [.scratch/](<.scratch/>)；经敏感信息检查的纯文本可跟踪入 `rtree-workflow`。正式状态、ADR 等继续使用各自的规范路径。
-- 诊断、沙箱和缓存等运行态只放 `.rtree/.scratch/.tmp/` 或仓库外，收尾清理。根目录 `.scratch/`、`.state-files/`、`.decisions-files/`、`.misc/` 与 `.tmp/` 未经豁免会被阻断。
+- 内部调研、内部维护说明、内部 Issue 等非公开资产统一放在 `.rtree/` 下的 [.scratch/](<.scratch/>)；经敏感信息检查的纯文本可跟踪入 `rtree-workflow`。正式状态、ADR 等继续使用各自的规范路径。
+- 诊断、沙箱和缓存等运行态只放 `.rtree/.scratch/.tmp/` 或仓库外，收尾清理。
 
 ## 4. 核心数据流与业务主链路
 
@@ -49,13 +49,13 @@ file-repo.
 
 ## 6. rtree-workflow 文档同步与分工
 
-完整日常协作规范见 `rtree-workflow` Skill（由 `rtree install-skills` 分发）。事件发生即更新 `.rtree/`，不要拖到提交前集中补写。提交前运行 `rtree validate`，发布前用 `rtree publish --dry-run` 预演并在确认后发布；允许发布的路径仍需人工审阅正文。
+完整日常协作规范见 `rtree-workflow` Skill（仅为当前宿主安装：`rtree install-skills --target <claude|cursor|codex|gemini>`）。在关键状态转折时更新 `.rtree/`，不要为琐碎修改制造空变更。提交前运行 `rtree validate`，里程碑完成时运行 `rtree audit`，发布前用 `rtree publish --dry-run` 预演并在确认后发布或推送。
 
 | 文档 | 读取时机 | 写入时机 |
 | --- | --- | --- |
-| `STATE.md` / `.state-files/` | 任务启动、恢复或切换前；执行阶段或叶子时读相关详档。 | 节点开工、阻塞、验收完成、取消或回退时立即更新详档；特性分支并行期不改总索引，合回 `rtree-workflow` 后立即同步 `STATE.md`。 |
-| `DECISION.md` / `.decisions-files/` | 方向或边界取舍前；需要追溯决策动机时。 | 方向拍板、取代或回滚时立即新增或更新 ADR，并同步索引。 |
-| `CONTEXT.md` | 术语有歧义或实体边界不清时。 | 新增、改名、废弃领域术语，或实体边界变化时立即更新。 |
-| `OVERVIEW.md` | 首次接手或任务跨模块时。 | 目录拓扑、核心模块职责、边界或主链路变化时立即更新。 |
+| `STATE.md` / `.state-files/` | 任务启动、恢复或切换前；执行阶段或叶子时读相关详档。 | 在开工、阻塞、完成、取消时更新详档；特性分支只改各自详档，合回 `rtree-workflow` 或会话交接时由主代理同步 `STATE.md`。 |
+| `DECISION.md` / `.decisions-files/` | 方向或边界取舍前；需要追溯决策动机时。 | 方向拍板、取代或回滚时新增或更新 ADR 并同步索引；绝不删除决策历史。 |
+| `CONTEXT.md` | 术语有歧义或实体边界不清时。 | 新增、改名、废弃领域术语，或实体边界变化时更新。 |
+| `OVERVIEW.md` | 首次接手或任务跨模块时。 | 目录拓扑、核心模块职责、边界或主链路变化时更新。 |
 
-主代理为每份文档指定唯一写入者，并把 `.rtree/` 更新纳入各叶子任务的 Definition of Done；子代理只在授权范围写入并及时回报证据。
+主代理为每份文档指定唯一写入者，并把有意义的 `.rtree/` 更新纳入各叶子任务的 Definition of Done；子代理只在授权范围写入并及时回报证据。

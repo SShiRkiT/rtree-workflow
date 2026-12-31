@@ -4,6 +4,8 @@
 **回退基线：** `release-base/v2.0.0` 是双常驻分支模型的可核验基线。回退评估应同时保留 M04 的已验收行为和证据。\
 **关联阶段：** [M05](<../.state-files/M05-publish-policy/_stage.md>)。
 
+> **v4.0 现行边界（见 [ADR-0015](<0015-v4-minimal-core-pr-merge-and-reverse-audit.md>)）**：`allow_paths`、`workspace_hygiene` 根目录协商、`history_baseline` 全历史审计与企业 CI 示例已退役；仅保留 `publish_policy.deny_paths` 剔除语义与本次公开树/新增推送提交审计。
+
 ## 背景与决策
 
 [ADR-0005](<0005-v2-branch-and-publish-model.md>) 建立了 `rtree-workflow` 与 `repo-publish` 的双常驻分支。仅排除根入口与工作流目录不足以防止放错位置的内部说明、Issue 和调研材料随项目本体对外发布。

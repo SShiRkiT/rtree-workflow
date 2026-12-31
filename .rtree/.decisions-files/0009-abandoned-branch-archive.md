@@ -4,6 +4,8 @@
 **回退基线** `b04b02b573f9a17bee3e09b9df96b36363b81119`（已验收的 M06）。\
 **关联阶段** [M07](<../.state-files/M07-abandoned-branch/_stage.md>) · [工程终验及证据](<../.state-files/M07-abandoned-branch/05-verification.md>)。
 
+> **v4.0 现行边界（见 [ADR-0015](<0015-v4-minimal-core-pr-merge-and-reverse-audit.md>)）**：`confirm_token`、`superseded_by`、11 字段 JSON 附注与 `<tip_oid>` Tag 子路径已退役；`abandoned` 精简为 `--reason` + `--dry-run` + `--yes`，附注 Tag 固定为 `refs/tags/archive/abandoned/<branch>`（纯文本原因）。
+
 ## 背景
 
 已经放弃的短期分支可能仍含未合入的提交。安全清理需要保留最后的提交和放弃原因，并防止归档引用或归档对象进入公开远端。

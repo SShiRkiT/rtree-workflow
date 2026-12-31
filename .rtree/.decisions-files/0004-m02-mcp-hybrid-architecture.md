@@ -3,6 +3,8 @@
 **状态：** 已接受（Accepted），选定方案 B；由 [ADR-0013](<0013-v3-architecture-and-oss-rebuild.md>) 修订（工具面改为 CLI 优先 + 4 工具 MCP，分支拓扑沿用 ADR-0005）。\
 **回退基线：** `08bdc0c`（`main` 的空首提交，`chore: initial empty commit`）。
 
+> **v4.0 现行边界（见 [ADR-0015](<0015-v4-minimal-core-pr-merge-and-reverse-audit.md>)）**：本地 stdio MCP Server、`rtree_plan`/`rtree_apply` 提案工具、模板指纹强锁与多入口分发已退役；现行架构为纯 CLI（单一 `rtree` 入口）+ 单一 Skill。
+
 M02 既要按项目证据生成有用的入口与文档，又要可靠执行分支隔离、冲突拒绝和可重复安装。选定 **Python 确定性核心引擎 + 本地 stdio MCP Server + 薄 Skill**：核心负责 Git、模板、路径边界与写入校验，可以脱离模型测试；MCP 只负责结构化参数和结果的传输，使不同客户端复用同一套规则；Skill 只负责组织调用、补全语义、向用户展示提案与收集确认，不自行运行 Git 或改写文件。
 
 ## 原子工具与授权边界

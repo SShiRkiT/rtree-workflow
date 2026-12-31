@@ -8,7 +8,7 @@
 
 - [Engine](<../../../src/rtree_workflow/engine.py>) 与[包入口](<../../../src/rtree_workflow/__init__.py>) 新增 `abandon_branch`。Engine 先执行既有 Git 根目录检查，再延迟导入核心 API；沿用既有异常回执。原 `archive_branch` 签名、透传与结果未改。
 - [CLI](<../../../src/rtree_workflow/cli.py>) 新增 `abandon-branch [path] --branch --reason [--superseded-by] [--confirmed --confirm-token]`，默认预览；正式执行缺令牌时仍交由核心拒绝。
-- [MCP](<../../../src/rtree_workflow/mcp_server.py>) 新增 `rtree_abandon_branch`，保留六参数与前三必填约束；拒绝额外参数、空字符串及错误类型。Schema 保留所有类型、必填列表和 `additionalProperties=false`，非空规则留在运行时验证，不增加 `dry_run`。
+- `MCP`（`src/rtree_workflow/mcp_server.py`，已删除） 新增 `rtree_abandon_branch`，保留六参数与前三必填约束；拒绝额外参数、空字符串及错误类型。Schema 保留所有类型、必填列表和 `additionalProperties=false`，非空规则留在运行时验证，不增加 `dry_run`。
 - inspect 新增 `branch_archives` 与 `branch_archive_diagnostics`；validate 合入 inventory 的 errors/warnings/info。保留 `check_diff=True` 下的既有 info 结构及 M06 公开历史审计路径，不向公开历史审计追加 archive 引用，也不在接口层拒绝合法 legacy/unclassified、同名重建分支或研发接纳的新尖端。
 - 显式 `[-]` 优先识别为取消。只对 STATE 标记取消或详档明确取消的节点检查状态、非空取消原因与完整 abandoned 引用（允许拟归档引用），生成同步提醒；状态冲突沿用特性分支 warning、主线 error。合法取消无需验收成功证据；历史未明确取消的无分支详档不增加字段要求。可选 ADR 关联继续使用既有断链/决策状态核验。
 

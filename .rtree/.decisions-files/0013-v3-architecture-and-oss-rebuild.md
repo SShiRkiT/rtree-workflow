@@ -6,6 +6,8 @@
 **回退基线：** `b22d1e71a2ef9d2bfcba963643fee10388b1d956`（`rtree-workflow` HEAD，v2.4.0 之后）\
 **演进关系：** 在 M14 中取代 ADR-0006（`<150 tokens` 硬预算与独立 `rtree_sync_check`）、ADR-0011（核心捆绑 CodeGraph）；修订 ADR-0004、ADR-0005、ADR-0007、ADR-0009、ADR-0012。\
 
+> **v4.0 现行边界（见 [ADR-0015](<0015-v4-minimal-core-pr-merge-and-reverse-audit.md>)）**：4 工具 MCP、`rtree mcp`、`rtree-workflow` 别名、`rtree state fold`、根目录 5 目录迁移/豁免协商、`history_baseline` 全历史审计、重量级 `confirm_token` 归档与 `--upstream-commit`/`--strategy` 已退役；v4 收敛为纯 CLI、轻量钩子与 `rtree audit` 反向修剪。
+
 ## 背景与问题
 
 全量合理性审计与 2026 年 12 月 1,779 次真实调用记录暴露出 v2 架构的六类结构性问题：

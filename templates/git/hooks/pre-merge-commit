@@ -1,83 +1,21 @@
 #!/bin/sh
-# rtree-workflow pre-merge-commit gate: blocks merging the development trunk
-# or workflow metadata into the clean publish branch.
-# Installed by 'rtree setup'; refresh with it after moving Python environments.
+# rtree-managed-begin (pre-merge-commit gate, v4)
 set -u
-
 PYTHONSAFEPATH=1
 export PYTHONSAFEPATH
-
-py=""
-configured=$(git config --local --get rtree.python 2>/dev/null || true)
-if [ -n "$configured" ]; then
-    if [ -x "$configured" ]; then
-        py="$configured"
-    elif command -v "$configured" >/dev/null 2>&1; then
-        py=$(command -v "$configured")
-    fi
-fi
-
-if [ -z "$py" ] && command -v rtree >/dev/null 2>&1; then
-    launcher=$(command -v rtree)
-    if [ -f "$launcher" ] && [ -r "$launcher" ]; then
-        shebang=$(sed -n '1s/^#![[:space:]]*//p' "$launcher" 2>/dev/null | tr -d '\r')
-        candidate=""
-        case "$shebang" in
-            *"env "*)
-                for word in ${shebang#*env }; do
-                    case "$word" in
-                        -*) continue ;;
-                        *) candidate="$word"; break ;;
-                    esac
-                done
-                ;;
-            /*)
-                candidate="$shebang"
-                ;;
-        esac
-        if [ -n "$candidate" ]; then
-            if [ -x "$candidate" ]; then
-                py="$candidate"
-            elif command -v "$candidate" >/dev/null 2>&1; then
-                py=$(command -v "$candidate")
-            fi
-        fi
-    fi
-fi
-
-if [ -z "$py" ]; then
+py=$(git config --local --get rtree.python 2>/dev/null || true)
+if [ -z "$py" ] || ! command -v "$py" >/dev/null 2>&1; then
     for candidate in python3 python; do
         if command -v "$candidate" >/dev/null 2>&1; then
-            py=$(command -v "$candidate")
+            py="$candidate"
             break
         fi
     done
 fi
-
-usable=""
-if [ -n "$py" ]; then
-    if "$py" -X utf8 -c "import rtree_workflow.policy_gate" >/dev/null 2>&1; then
-        usable="$py"
-    fi
-fi
-
-if [ -z "$usable" ]; then
-    for candidate in python3 python; do
-        if command -v "$candidate" >/dev/null 2>&1; then
-            if "$candidate" -X utf8 -c "import rtree_workflow.policy_gate" >/dev/null 2>&1; then
-                usable=$(command -v "$candidate")
-                break
-            fi
-        fi
-    done
-fi
-
-if [ -z "$usable" ]; then
-    echo "rtree-workflow pre-merge-commit hook: no Python interpreter with rtree_workflow installed was found." >&2
-    echo "Tried rtree.python, the rtree launcher, python3, and python." >&2
-    echo "Fix: activate the environment where rtree-workflow is installed and run 'rtree setup'," >&2
-    echo "or set it explicitly: git config --local rtree.python /path/to/python" >&2
+if [ -z "$py" ]; then
+    echo "rtree hook: Python not found (set git config rtree.python)." >&2
     exit 1
 fi
-
-exec "$usable" -X utf8 -m rtree_workflow.policy_gate pre-merge-commit
+exec "$py" -X utf8 -m rtree_workflow.policy_gate pre-merge-commit "$@"
+# rtree-managed-end
+# Custom commands below this line are preserved by rtree setup.

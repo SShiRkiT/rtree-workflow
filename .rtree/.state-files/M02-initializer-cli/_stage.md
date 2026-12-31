@@ -9,7 +9,7 @@
 | 节点 | 交付物 | 依赖 |
 | --- | --- | --- |
 | 01 确定性核心与 CLI | [Python 核心](<../../../src/rtree_workflow/engine.py>)与 [CLI](<../../../src/rtree_workflow/cli.py>)：三态判定、Git 预检、[模板](<../../../templates/>)渲染、无损迁移、双钩子、清单与校验。核心可独立测试，不依赖模型或 MCP 客户端。 | M01、ADR-0004 |
-| 02 MCP 接口 | [stdio MCP Server](<../../../src/rtree_workflow/mcp_server.py>)发布下列六个工具；传输层不复制业务规则，不在 stdout 混入日志。 | 01 的工具契约 |
+| 02 MCP 接口 | `stdio MCP Server`（`src/rtree_workflow/mcp_server.py`，已删除）发布下列六个工具；传输层不复制业务规则，不在 stdout 混入日志。 | 01 的工具契约 |
 | 03 薄 Skill | 接入与编排（`../../../skills/rtree-init/SKILL.md`）：`inspect → plan → 确认 → apply → validate`，按需调用 `upgrade`、`snapshot`；空目录最多两轮短问，未明字段填 `TBD`。 | 02 的接口契约 |
 | 04 回归与母库自测 | 本仓库已执行升级前校验、预览、热升级及升级后校验，原有错误全部消除；后续补齐三分支基线并完成严格零警告验收。 | 01–03 |
 

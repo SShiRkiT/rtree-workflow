@@ -4,14 +4,14 @@
 
 When copying this document to create a new ADR, assign the next number and replace the filename and title; `0000` is reserved for the template.
 
-| Field | Value |
-| --- | --- |
-| ADR | [ADR-NNNN] |
-| Title | [Name one concrete direction choice] |
-| Status | [Proposed / Accepted / Deprecated / Rolled-Back] |
-| Related work | [Stage, feature node, and relative link] |
-| Baseline commit before decision | [Verifiable full commit hash before branching] |
-| Date / Decision owner | [YYYY-MM-DD / Owner] |
+- **ADR:** [ADR-NNNN]
+- **Title:** [Name one concrete direction choice]
+- **Status:** [Proposed / Accepted / Deprecated / Rolled-Back / Superseded]
+- **Date:** [YYYY-MM-DD]
+- **Decision owner:** [Owner]
+- **Baseline commit:** [Verifiable full commit hash before branching]
+- **Related work:** [Stage, feature node, and relative link]
+- **Superseded by:** [ADR-NNNN and relative link, or None]
 
 ## 2. Context and Problem
 
@@ -37,4 +37,4 @@ When copying this document to create a new ADR, assign the next number and repla
 2. **Verify the baseline:** Check the commit hash above, confirm independent changes and data migration impact, and keep results and backups of the current approach.
 3. **Retry from the baseline:** On a new isolated branch starting at that commit, verify the conditions for option B, record and replay the changes worth keeping; never rewrite shared branch history.
 4. **Switch and re-verify:** [Record the switch order, verification commands or metrics, recovery path on failure, and the actual rollback commit.]
-5. **Sync history:** Update this ADR's status, the related task spec, and [DECISION.md](../DECISION.md); if a new direction is adopted, add a new ADR and cross-link it.
+5. **Sync history:** Update this ADR's status (and current-boundary notes if later evidence narrows its scope), the related task spec, and [DECISION.md](../DECISION.md); if a new direction is adopted, add a new ADR and cross-link it.

@@ -8,7 +8,7 @@
 
 - **1C 模板与打包：** 更新 [模板目录](<../../../templates/>)、[pyproject.toml](<../../../pyproject.toml>) 及 AGENTS.md 模板（`../../../templates/root/AGENTS.md.tpl`），交付 .scratch/.gitignore（`../../../templates/.rtree/.scratch/.gitignore`） 和 v2 使用规则。
 - **2A 引擎整合：** 在 [engine.py](<../../../src/rtree_workflow/engine.py>)接入 v2 初始化、发布、归档与校验，保持 v1、v2 模型隔离并识别各自适用的规则。
-- **2B 协议与入口：** 更新 [MCP Server](<../../../src/rtree_workflow/mcp_server.py>)、[CLI](<../../../src/rtree_workflow/cli.py>)、公共导出及 rtree-init Skill（`../../../skills/rtree-init/SKILL.md`），使调用方可使用一致的 v2 契约。
+- **2B 协议与入口：** 更新 `MCP Server`（`src/rtree_workflow/mcp_server.py`，已删除）、[CLI](<../../../src/rtree_workflow/cli.py>)、公共导出及 rtree-init Skill（`../../../skills/rtree-init/SKILL.md`），使调用方可使用一致的 v2 契约。
 
 ## 交付与核验
 

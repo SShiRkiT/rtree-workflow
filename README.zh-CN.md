@@ -9,7 +9,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/Python-3.10+-2563EB?style=flat-square" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/Runtime_Deps-0-059669?style=flat-square" alt="零运行时依赖">
-  <img src="https://img.shields.io/badge/CLI--First-Optional_MCP-6366F1?style=flat-square" alt="CLI 优先 · 可选 MCP">
+  <img src="https://img.shields.io/badge/Pure_CLI-v4.0.0-6366F1?style=flat-square" alt="纯 CLI v4.0.0">
 </p>
 
 <p>
@@ -47,7 +47,7 @@
 
 ## 发到公开仓库不留垃圾
 
-开发笔记和规则只留在本地分支；发公开版本时，一条命令自动过滤，只把干净代码留到远端 main。
+开发笔记和规则只留在本地分支；发公开版本时，一条命令自动过滤，只把干净代码留到 `origin/main`。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/publish-compare-zh-dark.svg">
@@ -64,20 +64,20 @@
 ```
 
 > [!TIP]
-> [docs/install.md](docs/install.md) 会先检查 Python 3.10+ 和 Git，只给当前代理装 Skill 而不会默认用 `--target all`，写文件前会先让你确认 `--lang en|zh`。全程不会自动 `git push`。
+> [docs/install.md](docs/install.md) 会先检查 Python 3.10+ 和 Git，只为当前正在使用的代理安装单个 Skill，并在写文件前请你确认 `--lang en|zh`。全程不会自动 `git push`。
 
 <details>
 <summary><b>手动安装 CLI 与 5 步初始化</b></summary>
 
 ```sh
-# 安装（仅依赖 Python 3.10+ 与 Git，零运行时依赖）
+# 安装（仅依赖 Python 3.10+ 与 Git，零运行时依赖，单一 rtree 入口）
 uv tool install git+https://github.com/SShiRkiT/rtree-workflow.git
 # 备选：pipx install ... | pip install ... | git clone && pip install -e .
 
-# 1. 只给当前代理装 Skill（claude | cursor | codex | gemini）
+# 1. 只给当前代理安装 Skill（claude | cursor | codex | gemini）
 rtree install-skills --target claude
 
-# 2. 先预演再初始化（接管仓库会保留现有 README 与 AGENTS 原文）
+# 2. 先预演再初始化（接管仓库会保留 AGENTS.md 受管块之外的原文）
 rtree setup . --lang zh --dry-run
 rtree setup . --lang zh
 
@@ -85,11 +85,11 @@ rtree setup . --lang zh
 rtree validate
 git add . && git commit -m "chore: adopt rtree-workflow"
 
-# 4. 预演并在 main 上生成过滤后的发布提交
+# 4. 预演并在发布分支上生成纯净投影提交
 rtree publish --dry-run
 rtree publish -m "feat: initial clean release"
 
-# 5. 只用显式 refspec 推送公开分支（不执行 --tags）
+# 5. 只推发布分支（永不执行 --force 或 --tags）
 rtree push origin
 ```
 
@@ -103,55 +103,54 @@ rtree push origin
   <img src="docs/assets/cli-demo-zh.gif" alt="日常对话驱动演示：首次应用 rtree 规范写入 AGENTS.md 后，后续所有会话自动按 .rtree/ 架构推进开发、维护状态并预演发布" width="100%">
 </p>
 
-- **一次应用写入入口**：首次接入时让代理为项目应用一次 rtree 规范，初始化会在仓库根目录的 `AGENTS.md` 中写入 rtree 规范相关内容并建好 `.rtree/`。
-- **后续所有会话自动遵循**：rtree 规范应用完成后，`AGENTS.md` 会持续保留规范入口；此后**所有处于本项目的会话**都会自动读取并按 `.rtree/` 架构接手进度、推进开发、同步状态和决策记录，后面不用再提，正常聊天提需求即可。
-- **收尾与发版**：聊到收尾或发布时，代理自动在后台补齐 `.rtree/` 记录、跑校验、清理已合并分支并先预演发布清单，只把关键确认留给你点头。
+- **一次应用写入入口**：初始化创建 `.rtree/`，向 `AGENTS.md` 注入受管块（保留块外既有正文），并安装可扩的 `pre-push` 与 `pre-merge-commit` 双钩子。
+- **后续所有会话自动遵循**：`AGENTS.md` 持续保留规范入口，此后每个新会话都会自动按 `.rtree/` 接手进度、按需读取并同步状态与决策记录。
+- **定期反审修剪漂移**：配合 Skill 的 4 步反向修剪 SOP 运行 `rtree audit`，精准找出行数超标、孤立 ADR、断链、陈旧状态、踩坑提交与被修订的旧决策。
+- **收尾与纯净发版**：聊到收尾或发布时，代理自动跑校验、清理分支、预演纯净投影（外部 PR 可用 `--merge-pr`），经你确认后再安全推送。
 
 ## 命令速查
 
-以下命令平时由代理自动调用，无需手动记忆；需要时也可在终端直接运行。
+以下 8 个叶命令平时由代理在后台调用，需要时也可在终端直接运行。
 
 | 命令 | 用来干嘛 |
 | --- | --- |
-| `rtree setup` | 给仓库装好 `.rtree/` 和防误推钩子 |
-| `rtree inspect` | 看当前进度、分支和任务状态 |
-| `rtree validate` | 提交前查行数、链接有没有超标 |
-| `rtree state fold` | 把做完的旧阶段折叠成一行 |
-| `rtree branch close` | 删已合并分支，或打标签归档放弃的分支 |
-| `rtree publish` | 过滤掉 `.rtree/`，生成干净发布提交 |
-| `rtree push` | 只推公开分支，不误推开发历史 |
-| `rtree install-skills` | 给当前代理装 `SKILL.md` |
-| `rtree mcp` | 启动可选 MCP 服务（4 个工具） |
+| `rtree inspect` | 只读检查仓库分支、清单与配置 |
+| `rtree setup` | 初始化新仓或接管已有仓库 |
+| `rtree validate` | 硬阻断结构错误，软告警行数与漂移 |
+| `rtree audit` | 确定性采集证据，配合 4 步反向修剪 |
+| `rtree publish` | 投影纯净公开提交（支持 `--merge-pr`） |
+| `rtree push` | 只推发布分支与指定版本 Tag |
+| `rtree branch close` | 删已合并分支，或附注归档已放弃分支 |
+| `rtree install-skills` | 为单个代理安装权威 `SKILL.md` |
 
 <details>
 <summary><b>完整命令参数与退出码</b></summary>
 
-| 命令 | 完整参数 |
+| 命令 | 完整参数（均支持 `--json`） |
 | --- | --- |
-| `setup` | `rtree setup [path] [--lang en\|zh] [--dry-run] [--no-hooks] [--no-git] [--publish-branch NAME] [--migrate-root NAME] [--exempt-root NAME] [--json]` |
 | `inspect` | `rtree inspect [path] [--json]` |
+| `setup` | `rtree setup [path] [--lang en\|zh] [--dry-run] [--json]` |
 | `validate` | `rtree validate [path] [--json]` |
-| `state fold` | `rtree state fold [path] [--keep-recent N] [--dry-run] [--json]` |
-| `branch close` | `rtree branch close [path] --branch NAME --mode merged\|abandoned [--reason TEXT] [--superseded-by ADR] [--keep-tag] [--dry-run] [--confirmed] [--confirm-token TOKEN] [--json]` |
-| `publish` | `rtree publish [path] [-m MSG] [--version V] [--source REF] [--upstream-commit REF] [--strategy ff_only\|allow_clean_merge] [--allow-dirty] [--dry-run] [--json]` |
-| `push` | `rtree push [path] <remote> [--version V] [--remote-branch NAME] [--dry-run] [--json]` |
-| `install-skills` | `rtree install-skills [--target claude\|cursor\|codex\|gemini\|all] [--project PATH] [--dir PATH] [--dry-run] [--json]` |
-| `mcp` | `rtree mcp` *（别名：`rtree-mcp`）* |
+| `audit` | `rtree audit [path] [--limit N] [--json]` |
+| `publish` | `rtree publish [path] [--dry-run] [-m MSG ...] [-F FILE\|-] [--merge-pr REF ...] [--version vX.Y.Z] [--json]` |
+| `push` | `rtree push [path] <remote> [--remote-branch BRANCH] [--version vX.Y.Z] [--json]` |
+| `branch close` | `rtree branch close [path] <branch> --mode merged [--keep-tag] [--json]` / `--mode abandoned --reason "..." --dry-run` → `--yes` |
+| `install-skills` | `rtree install-skills --target <claude\|cursor\|codex\|gemini>`（或 `--dir <path>`）`[--json]` |
 
 退出码：
 
-- `0`：成功（含无需人工决策的 `--dry-run`）。
-- `1`：失败或检查未通过。
-- `2`：需要人工决策或确认（CLI 语法错误也返回 `2`，自动化脚本请读取 `--json` 中的 `needs_decision` 或 `needs_confirmation`）。
+- `0`：正常完成（含无需确认的 `--dry-run`）。
+- `1`：执行错误或硬阻断校验未通过。
+- `2`：需要确认或选择目标（例如裸调 `rtree install-skills` 未指定 `--target`/`--dir`）。
 
 </details>
 
 <details>
-<summary><b>进阶规则：过滤排除、私有备份与分支处理</b></summary>
+<summary><b>进阶规则：过滤剔除、外部 PR、可扩钩子与分支收尾</b></summary>
 
-**`AGENTS.md` 过滤与其他内部路径**
+**`AGENTS.md` 过滤与 `publish_policy.deny_paths`**
 
-发布时默认只清掉 `AGENTS.md` 里 `<!-- rtree-begin -->` 到 `<!-- rtree-end -->` 之间的内容；整文件空白就省略，有项目正文就原样保留。想整份隐藏 `AGENTS.md` 或其他内部路径，在 `.rtree/.manifest.json` 的 `publish_policy.deny_paths`（默认 `[]`）里加 glob，发布投影时会自动剔除：
+`rtree publish` 自动剥离 `.rtree/`、`AGENTS.md` 受管块以及 `.rtree/.manifest.json` 中 `publish_policy.deny_paths` 命中的路径，并拦截公开树 404 断链；受管块外的项目正文原样保留：
 
 ```json
 {
@@ -161,54 +160,51 @@ rtree push origin
 }
 ```
 
-**私有备份远端**
+**多段发布说明与外部 PR 紫色 `Merged` 双路径**
 
-`pre-push` 默认拦截发往公开远端的内部引用。想备份完整 `rtree-workflow` 历史，在本地克隆登记一次私有远端（`rtree push <remote>` 只推 `<publish_branch>:<remote_branch>` 和可选 `--version` 标签）：
+支持重复 `-m` 或 `-F FILE`/`-F -`（stdin）写入多段提交说明。两条路径都能让 GitHub 外部 PR 保持紫色 `Merged`：
+
+- **路径 A（本地先审/改/测）**：拉取 PR → 任意方式（`cherry-pick`/`squash`/`merge`）合入 `rtree-workflow` → 运行 `rtree publish --merge-pr <ref>`（重复传入可生成原生 Octopus Merge）→ `rtree push origin`。
+- **路径 B（GitHub 网页直合）**：在 GitHub 点 Merge / Squash and merge → 本地 `fetch` 对齐发布分支并同步回 `rtree-workflow`。
+
+```sh
+rtree publish -m "feat: release v4.0.0" -m "变更明细" --merge-pr refs/pull/12/head --merge-pr refs/pull/15/head
+```
+
+**可扩钩子受管段与私有备份远端**
+
+`pre-push` 与 `pre-merge-commit` 用 `# rtree-managed-begin` / `# rtree-managed-end` 包裹受管区，可在尾段自由追加自定义命令；`pre-merge-commit` 精确保护 `main`、`master`、`publish_branch` 与 `release/*`。备份完整研发历史：
 
 ```sh
 git config --local --add rtree.privateBackupRemote backup
 git push backup rtree-workflow
 ```
 
-**根目录同名冲突与放弃分支两步确认**
+**已合并与已放弃分支收尾**
 
-根目录已有 `.scratch`、`.state-files`、`.decisions-files`、`.misc` 或 `.tmp` 时，`rtree setup` 会停下并返回退出码 `2`（`needs_decision: true`），让你选 `--migrate-root` 或 `--exempt-root`：
-
-```sh
-rtree setup . --lang zh --migrate-root .tmp     # 迁入 .rtree/.tmp
-rtree setup . --lang zh --exempt-root .scratch  # 保留在仓库根目录
-```
-
-放弃未合并分支时，先在 `rtree-workflow` 提交 `[-]` 和原因，再 `--dry-run` 取令牌，配 `--confirmed --confirm-token <token>` 执行（写入 `refs/tags/archive/abandoned/<branch>/<tip_oid>` 并删分支；期间主线有新提交则令牌失效）：
+已合并分支用 `--mode merged [--keep-tag]`。放弃分支先 `--dry-run` 预演，再带 `--yes` 执行（创建纯文本附注 Tag `refs/tags/archive/abandoned/<branch>` 并原子删除分支）：
 
 ```sh
-rtree branch close --branch feat/old --mode abandoned --reason "改用更简单的方案" --dry-run
-rtree branch close --branch feat/old --mode abandoned --reason "改用更简单的方案" --confirmed --confirm-token <token>
+rtree branch close feat/old --mode abandoned --reason "改用更简单的方案" --dry-run
+rtree branch close feat/old --mode abandoned --reason "改用更简单的方案" --yes
 ```
 
 </details>
 
 <details>
-<summary><b>可选工具：MCP 服务、Skill 目录与代码图谱</b></summary>
+<summary><b>Skill 目录、精简清单与可选代码图谱</b></summary>
 
-**MCP 服务**（[mcp-config.example.json](mcp-config.example.json)）：每个工具都要显式传 `path`；`push` 故意不开放给 MCP，避免未经确认自动推送。
+**单代理 Skill 目录**（源文件：[skills/rtree-workflow/SKILL.md](skills/rtree-workflow/SKILL.md)；裸调退出码 `2`）：
 
-| MCP 工具 | 用途 |
+| `--target` | 安装路径 |
 | --- | --- |
-| `rtree_inspect(path)` | 检查仓库与工作流状态 |
-| `rtree_validate(path)` | 检查 `.rtree/` 结构与公开树规则 |
-| `rtree_publish(path, message?, source?, version?, upstream_commit?, strategy?, allow_dirty?, dry_run?)` | 预演或创建过滤后的发布提交 |
-| `rtree_close_branch(path, branch, mode, reason?, superseded_by?, keep_tag?, dry_run?, confirmed?, confirm_token?)` | 清理已合并或已放弃分支 |
+| `claude` | `~/.claude/skills/rtree-workflow/SKILL.md` |
+| `cursor` | `~/.cursor/skills/rtree-workflow/SKILL.md` |
+| `codex` | `~/.agents/skills/rtree-workflow/SKILL.md` |
+| `gemini` | `~/.gemini/skills/rtree-workflow/SKILL.md` |
+| `--dir <path>` | `<path>/rtree-workflow/SKILL.md` |
 
-**Skill 目录**（源文件：[skills/rtree-workflow/SKILL.md](skills/rtree-workflow/SKILL.md)）：
-
-| `--target` | 全局目录 | 指定 `--project PATH` 时 |
-| --- | --- | --- |
-| `claude` | `~/.claude/skills/rtree-workflow/SKILL.md` | `<PATH>/.claude/skills/rtree-workflow/SKILL.md` |
-| `cursor` | `~/.cursor/skills/rtree-workflow/SKILL.md` | `<PATH>/.cursor/skills/rtree-workflow/SKILL.md` |
-| `codex` | `~/.agents/skills/rtree-workflow/SKILL.md` | `<PATH>/.agents/skills/rtree-workflow/SKILL.md` |
-| `gemini` | `~/.gemini/skills/rtree-workflow/SKILL.md` | `<PATH>/.gemini/skills/rtree-workflow/SKILL.md` |
-| `--dir <path>` | `<path>/rtree-workflow/SKILL.md` | 自定义 skills 目录 |
+**精简 `.rtree/.manifest.json` 字段**：`template_version`（`"4.0.0"`）、`lang`、`publish_branch`、可选 `publish_remote_branch`、`publish_policy: {"deny_paths": []}`、`hooks_enabled` 与 `hooks_sha256`（向后容忍旧 v3 冗余字段）。
 
 **代码图谱**：详见 [代码图谱集成指南](docs/integrations/codegraph.md)，按需配合外部符号索引 MCP 使用（默认不捆绑、不依赖）。
 
@@ -218,5 +214,5 @@ rtree branch close --branch feat/old --mode abandoned --reason "改用更简单�
 
 <div align="center">
   <p>基于 <a href="LICENSE">MIT 开源协议</a> 发布。</p>
-  <p><sub>CLI 优先 &middot; Python 3.10+ &middot; 零运行时依赖</sub></p>
+  <p><sub>纯 CLI v4.0.0 &middot; Python 3.10+ &middot; 零运行时依赖</sub></p>
 </div>

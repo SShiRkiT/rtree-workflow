@@ -4,6 +4,8 @@
 **回退基线：** `2cd6f6bd`（母库 `full-main` HEAD，完整哈希 `2cd6f6bd63d4657c97f5ae237c7bf59047cb7248`）。\
 **演进说明：** v2 落地前，[ADR-0001](<0001-git-client-zero-pollution-strategy.md>)（分支名由 [ADR-0004](<0004-m02-mcp-hybrid-architecture.md>) 修订）仍是现行基线。v2 落地验收后，将 ADR-0001 标记为 `Superseded`，在 ADR-0004 中注明被取代的分支拓扑与快照规则；Python 核心、stdio MCP 与薄 Skill 的架构不变。
 
+> **v4.0 现行边界（见 [ADR-0015](<0015-v4-minimal-core-pr-merge-and-reverse-audit.md>)）**：stdio MCP、重型分支归档仪式、`history_baseline` 全历史审计与 `--upstream-commit`/`--strategy` 已退役；外部 PR 合入改用 `rtree publish --merge-pr` 或 GitHub 网页合并后反向同步，归档 Tag 路径精简为 `refs/tags/archive/abandoned/<branch>`。
+
 ## 背景与问题
 
 v1 以纯净的产品 `main` 为主线，用 `.git/info/exclude` 隐藏工作流元数据，并将元数据单独快照到 `rtree-workflow`。交付保持纯净，但日常切换特性分支、回滚历史版本或跨机器拉库协作时，代码与工作流元数据可能对不上。新建项目和接管既有项目的分支用法也不统一。v2 将代码与工作流元数据放入同一研发历史，仍要求对外发布的文件树和提交历史不携带元数据。
@@ -46,7 +48,7 @@ v1 以纯净的产品 `main` 为主线，用 `.git/info/exclude` 隐藏工作流
 
 - [engine.py](<../../src/rtree_workflow/engine.py>)、[git_ops.py](<../../src/rtree_workflow/git_ops.py>)：改造初始化与接管拓扑，实现 `rtree_publish`、验收合并后的分支归档转 Tag，纳入 `.scratch/.gitignore`；v2 不再把独立快照当作日常研发留痕路径。
 - [pre-push 模板](<../../templates/git/hooks/pre-push>)、[pre-merge-commit 模板](<../../templates/git/hooks/pre-merge-commit>)：前者校验远端、分支和 Tag；后者保留客户主线隔离，阻止研发历史直接合入 `repo-publish`。适配 `rtree_validate`，校验分支拓扑、发布树与历史隔离、Tag 和钩子规则。
-- [mcp_server.py](<../../src/rtree_workflow/mcp_server.py>)：暴露 `rtree_publish`；同步更新 AGENTS.md 模板（`../../templates/root/AGENTS.md.tpl`） 与 rtree-init Skill（`../../skills/rtree-init/SKILL.md`） 中的初始化、接管、归档及发版用法。
+- `mcp_server.py`（已删除）：暴露 `rtree_publish`；同步更新 AGENTS.md 模板（`../../templates/root/AGENTS.md.tpl`） 与 rtree-init Skill（`../../skills/rtree-init/SKILL.md`，均已退役删除） 中的初始化、接管、归档及发版用法。
 
 若验证发现发布夹带元数据或研发祖先、接管丢失共同祖先，或热修与 Tag 无法追溯，停止扩大使用，以 `2cd6f6bd` 在隔离分支复验 v1；保留客户历史和原始证据，不重置或改写共享分支。规范母库公开跟踪示范文件的现行例外不外推到客户项目。
 

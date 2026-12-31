@@ -1,13 +1,8 @@
 {
-  "branch": "rtree-workflow",
-  "git_model": "v3",
-  "hooks_enabled": true,
-  "hooks_sha256": {
-    "pre-merge-commit": "d5d869763031cf6f12b7e8a66492754e61f52cfb87b518233a544263b4e33419",
-    "pre-push": "4a416575d67bd20b21d541bb64c1224ca7631653fe22e9584eaea7867fbaa32e"
-  },
+  "template_version": "4.0.0",
   "lang": "zh",
   "publish_branch": "repo-publish",
+  "publish_remote_branch": "main",
   "publish_policy": {
     "deny_paths": [
       ".codegraph/**",
@@ -15,18 +10,9 @@
       ".dsh-orchestrator/**"
     ]
   },
-  "template_version": "3.0.0",
-  "workspace_hygiene": {
-    "exempt_root_entries": [
-      ".deja",
-      ".dsh-orchestrator"
-    ],
-    "forbidden_root_entries": [
-      ".scratch",
-      ".state-files",
-      ".decisions-files",
-      ".misc",
-      ".tmp"
-    ]
+  "hooks_enabled": true,
+  "hooks_sha256": {
+    "pre-merge-commit": "a4545303ae3c9e8ce2f075b8465f742abefae71bb736cec5ce2366ee951ff41d",
+    "pre-push": "82fa687a1650388afdf631393ec9fc786754803ecb79b924786f1b7ec9ce6eb7"
   }
 }

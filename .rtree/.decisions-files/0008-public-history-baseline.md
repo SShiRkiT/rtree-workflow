@@ -4,6 +4,8 @@
 **回退基线：** `release-base/v2.2.0`（`a42ab4ddd7d5f2cf08a3d6f4996e82b2e8c48172`）。\
 **关联阶段：** [M06](<../.state-files/M06-history-baseline/_stage.md>)。
 
+> **v4.0 现行边界（见 [ADR-0015](<0015-v4-minimal-core-pr-merge-and-reverse-audit.md>)）**：`history_baseline` 与全历史树审计整体退役（`history_policy.py` 删除）；`publish` 仅审计本次公开树，`push` 与 `pre-push` 仅审计远端尚未包含的新增提交。
+
 ## 背景
 
 存量项目的公开历史可能含有后来被项目路径策略禁止的文件。M05 按完整公开历史检查，维护者清理研发来源后，仍可能因旧公开提交阻塞生成修复发布。事件影响评估和历史处置仍按原决策执行。[ADR-0007](<0007-publication-policy-and-hygiene.md>)
