@@ -55,6 +55,10 @@ def validate_manifest(manifest: dict) -> None:
             not isinstance(manifest[key], str) or not manifest[key].strip()
         ):
             _fail(f"Manifest {key} must be a non-empty string.")
+    if "publish_auto_push" in manifest and not isinstance(
+        manifest["publish_auto_push"], bool
+    ):
+        _fail("Manifest publish_auto_push must be a boolean.")
 
 
 def _match_glob(pattern: str, path: str) -> bool:

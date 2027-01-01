@@ -204,7 +204,7 @@ rtree branch close feat/old --mode abandoned --reason "改用更简单的方案"
 | `gemini` | `~/.gemini/skills/rtree-workflow/SKILL.md` |
 | `--dir <path>` | `<path>/rtree-workflow/SKILL.md` |
 
-**精简 `.rtree/.manifest.json` 字段**：`template_version`（`"4.0.0"`）、`lang`、`publish_branch`、可选 `publish_remote_branch`、`publish_policy: {"deny_paths": []}`、`hooks_enabled` 与 `hooks_sha256`（向后容忍旧 v3 冗余字段）。
+**精简 `.rtree/.manifest.json` 字段**：`template_version`（`"4.0.0"`）、`lang`、`publish_branch`、可选 `publish_remote_branch` / `publish_auto_push`、`publish_policy: {"deny_paths": []}`、`hooks_enabled` 与 `hooks_sha256`（向后容忍旧 v3 冗余字段）。
 
 **代码图谱**：详见 [代码图谱集成指南](docs/integrations/codegraph.md)，按需配合外部符号索引 MCP 使用（默认不捆绑、不依赖）。
 

@@ -204,7 +204,7 @@ rtree branch close feat/old --mode abandoned --reason "simpler path" --yes
 | `gemini` | `~/.gemini/skills/rtree-workflow/SKILL.md` |
 | `--dir <path>` | `<path>/rtree-workflow/SKILL.md` |
 
-**Minimal `.rtree/.manifest.json` keys**: `template_version` (`"4.0.0"`), `lang`, `publish_branch`, optional `publish_remote_branch`, `publish_policy: {"deny_paths": []}`, `hooks_enabled`, and `hooks_sha256` (tolerates legacy v3 fields).
+**Minimal `.rtree/.manifest.json` keys**: `template_version` (`"4.0.0"`), `lang`, `publish_branch`, optional `publish_remote_branch` / `publish_auto_push`, `publish_policy: {"deny_paths": []}`, `hooks_enabled`, and `hooks_sha256` (tolerates legacy v3 fields).
 
 **Code graph**: see the [Code graph integration guide](docs/integrations/codegraph.md) to pair with an external symbol-index MCP (not bundled or required).
 

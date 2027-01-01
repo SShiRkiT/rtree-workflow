@@ -42,6 +42,7 @@ class ManifestData(TypedDict, total=False):
     lang: Literal["en", "zh"]
     publish_branch: str
     publish_remote_branch: str
+    publish_auto_push: bool
     publish_policy: PublishPolicyData
     hooks_enabled: bool
     hooks_sha256: dict[str, str]
@@ -55,6 +56,7 @@ class Manifest:
     lang: Literal["en", "zh"] = "en"
     publish_branch: str = DEFAULT_PUBLISH_BRANCH
     publish_remote_branch: str | None = None
+    publish_auto_push: bool = False
     publish_policy: PublishPolicyData = field(
         default_factory=lambda: {"deny_paths": []}
     )
@@ -73,6 +75,8 @@ class Manifest:
         }
         if self.publish_remote_branch:
             result["publish_remote_branch"] = self.publish_remote_branch
+        if self.publish_auto_push is True:
+            result["publish_auto_push"] = True
         return result
 
     @classmethod
@@ -95,6 +99,7 @@ class Manifest:
                 remote_branch if isinstance(remote_branch, str) and remote_branch else None
             ),
             publish_policy={"deny_paths": deny_paths},
+            publish_auto_push=raw.get("publish_auto_push") is True,
             hooks_enabled=bool(raw.get("hooks_enabled", True)),
             hooks_sha256=dict(raw.get("hooks_sha256") or {})
             if isinstance(raw.get("hooks_sha256", {}), dict) else {},

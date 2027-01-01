@@ -36,6 +36,7 @@ def test_manifest_v4_defaults_and_serialization() -> None:
     assert manifest.lang == "en"
     assert manifest.publish_branch == "main"
     assert manifest.publish_remote_branch is None
+    assert manifest.publish_auto_push is False
     assert manifest.publish_policy == {"deny_paths": []}
     assert manifest.hooks_enabled is True
     assert manifest.hooks_sha256 == {}
@@ -45,8 +46,23 @@ def test_manifest_v4_defaults_and_serialization() -> None:
     assert WORKFLOW_BRANCH == "rtree-workflow"
     assert WORKFLOW_REF == "refs/heads/rtree-workflow"
 
+    assert "publish_auto_push" not in data
     manifest.publish_remote_branch = "public-main"
     assert manifest.to_dict()["publish_remote_branch"] == "public-main"
+    manifest.publish_auto_push = True
+    assert manifest.to_dict()["publish_auto_push"] is True
+    assert Manifest.from_dict({"publish_auto_push": True}).publish_auto_push is True
+    for non_bool in ("true", 1, 0, None):
+        assert Manifest.from_dict({"publish_auto_push": non_bool}).publish_auto_push is False
+
+
+def test_publish_auto_push_manifest_validation() -> None:
+    """publish_auto_push accepts booleans only and rejects strings/ints."""
+    for good in (True, False):
+        validate_manifest({"template_version": "4.0.0", "publish_auto_push": good})
+    for bad in ("true", 1, 0, None, "false"):
+        with pytest.raises(WorkflowError, match="publish_auto_push must be a boolean"):
+            validate_manifest({"template_version": "4.0.0", "publish_auto_push": bad})
 
 
 def test_manifest_from_dict_tolerates_v3_legacy_keys() -> None:
