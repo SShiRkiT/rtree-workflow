@@ -186,6 +186,7 @@ def _inspect(root: Path) -> _Result:
             "publish_remote_branch": git_ops.publish_remote_branch_name(
                 manifest_model.to_dict()
             ),
+            "publish_auto_push": manifest_model.publish_auto_push,
         },
         "scratch_file_count": scratch_count,
         "warnings": warnings,

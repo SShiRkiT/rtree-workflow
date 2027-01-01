@@ -48,18 +48,18 @@ Pass `--json` for machine-readable output. Exit codes: `0` ok (including `--dry-
 - Setup or adopt: `rtree setup [path] [--lang en|zh] [--dry-run] --json`
 - Validate: `rtree validate [path] --json`
 - Reverse audit: `rtree audit [path] [--limit N] --json`
-- Publish preview: `rtree publish [path] --dry-run --json` → after user approval: `rtree publish [path] -m "<subject>" -m "- <item>" [--merge-pr <ref>]... [--version vX.Y.Z]` (or `-F <file|->`; `--merge-pr` is repeatable for Octopus merge)
-- Push: `rtree push [path] <remote> [--remote-branch BRANCH] [--version vX.Y.Z]` (always ask user first; never `--force` or `--tags`).
+- Publish preview: `rtree publish [path] --dry-run --json` → after user approval: `rtree publish [path] -m "<subject>" -m "- <item>" [--merge-pr <ref>]... [--version vX.Y.Z]` (or `-F <file|->`; `--merge-pr` is repeatable for Octopus merge; second confirmation is skipped only when this repo's `publish_auto_push` is `true` and `--dry-run` reports `ok: true` with 0 violations).
+- Push: `rtree push [path] <remote> [--remote-branch BRANCH] [--version vX.Y.Z]` (ask user first unless `publish_auto_push` is `true` and `--dry-run` had 0 violations; never `--force` or `--tags`).
 - Close branch (merged): `rtree branch close [path] <branch> --mode merged [--keep-tag]`
 - Close branch (abandoned): `rtree branch close [path] <branch> --mode abandoned --reason "..." --dry-run` → rerun with `--yes`.
 - Install skill: `rtree install-skills --target <claude|cursor|codex|gemini>` (install for the active agent host only; never default to `--target all`).
 
 ## 5. Publish & Push SOP
 
-1. Wrap up: sync meaningful `.rtree/` facts, close merged short-lived branches with `rtree branch close --mode merged`, commit on `rtree-workflow`, and run `rtree validate`.
-2. Preview: run `rtree publish --dry-run --json` and review the public tree, excluded paths, violations, and `pending_commits`. The managed block in `AGENTS.md` is stripped automatically; prose outside it is preserved.
-3. Publish: after user approval, run `rtree publish` with the structured message and optional `--version vX.Y.Z`. Never rewrite public history.
-4. Push: only after explicit user approval, run `rtree push <remote>` to push the publish branch (and selected tag). Never use `git push --tags` or `--force`.
+1. **Gate 1 (always required):** keep every change local until the user has reviewed it and explicitly initiates wrap-up/release. Never publish or push on your own initiative. Before previewing, close merged short-lived branches with `rtree branch close --mode merged`, commit on `rtree-workflow`, and run `rtree validate`.
+2. **Gate 2 (per-repo `publish_auto_push`, default `false`):** run `rtree publish --dry-run --json` and inspect `publish_auto_push`, the public tree, `excluded_paths`, `violations`, and `pending_commits` (the managed block in `AGENTS.md` is stripped automatically; prose outside it is preserved).
+3. When `publish_auto_push` is `false` (default): stop for user confirmation before `rtree publish` and `rtree push`, and end the preview prompt with a brief opt-in note: *"For this repo only, reply if you want `publish_auto_push: true` saved to `.rtree/.manifest.json` so future releases you trigger proceed straight to `publish + push` whenever `--dry-run` has 0 violations."* If the user agrees, write `"publish_auto_push": true` to this repo's `.rtree/.manifest.json`.
+4. When `publish_auto_push` is `true` (and the user has already initiated release): if `--dry-run` reports `ok: true` and 0 violations, proceed straight through `rtree publish` (structured `<=72`-char subject plus 2–6 `- <change>` bullets, optional `--version vX.Y.Z`) and `rtree push <remote>` without a second confirmation; abort immediately on any violation, broken link, or error. Never use `--force`, `git push --tags`, or rewrite public history.
 
 ## 6. External PR Absorption
 

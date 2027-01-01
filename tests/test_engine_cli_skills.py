@@ -64,6 +64,30 @@ def test_setup_dirty_worktree_stays_on_original_branch_with_warning(
     assert result["publish_branch"] == "main"
 
 
+def test_publish_auto_push_preserved_across_setup_and_inspect(
+    tmp_path: Path,
+) -> None:
+    """publish_auto_push survives re-setup and is exposed by rtree_inspect."""
+    root = tmp_path / "auto-push"
+    root.mkdir()
+    assert engine.rtree_setup(root, no_hooks=True)["ok"] is True
+    default_info = engine.rtree_inspect(root)
+    assert default_info["workflow"]["publish_auto_push"] is False
+
+    path = _manifest_path(root)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["publish_auto_push"] = True
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    commit_all(root, "chore: enable publish_auto_push")
+
+    again = engine.rtree_setup(root, no_hooks=True)
+    assert again["ok"] is True
+    assert again["manifest"]["data"]["publish_auto_push"] is True
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["publish_auto_push"] is True
+    assert engine.rtree_inspect(root)["workflow"]["publish_auto_push"] is True
+
+
 def test_setup_dry_run_writes_nothing(tmp_path: Path) -> None:
     """setup --dry-run reports changes without touching filesystem."""
     root = tmp_path / "dry"

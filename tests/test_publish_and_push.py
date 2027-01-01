@@ -95,6 +95,33 @@ def test_fresh_setup_dry_run_publish_and_stripping(tmp_path: Path) -> None:
     assert published["publish_commit"] == git_text(root, "rev-parse", "main")
 
 
+def test_publish_clean_tree_reports_publish_auto_push(
+    published_repo: Path,
+) -> None:
+    """publish_clean_tree exposes manifest publish_auto_push on all paths."""
+    default_dry = engine.rtree_publish(published_repo, dry_run=True)
+    assert default_dry["ok"] is True and default_dry["publish_auto_push"] is False
+    unchanged = engine.rtree_publish(
+        published_repo, message=STRUCTURED_MSG, dry_run=True,
+    )
+    assert unchanged["ok"] is True
+    assert unchanged["changed"] is False
+    assert unchanged["publish_auto_push"] is False
+
+    def enable(data: dict) -> None:
+        data["publish_auto_push"] = True
+
+    _edit_manifest(published_repo, enable)
+    commit_all(published_repo, "chore: enable auto push")
+    write_file(published_repo, "src/auto.py", "AUTO = True\n")
+    commit_all(published_repo, "feat: auto push flag")
+    dry_enabled = engine.rtree_publish(published_repo, dry_run=True)
+    assert dry_enabled["ok"] is True and dry_enabled["publish_auto_push"] is True
+    real_enabled = engine.rtree_publish(published_repo, message=STRUCTURED_MSG)
+    assert real_enabled["ok"] is True
+    assert real_enabled["publish_auto_push"] is True
+
+
 def test_publish_requires_message_and_rejects_public_dead_links(
     published_repo: Path,
 ) -> None:

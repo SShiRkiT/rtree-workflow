@@ -31,8 +31,8 @@
 
 - `rtree-workflow` 为全量研发主线，跟踪项目本体、本 `AGENTS.md` 与 `.rtree/`。纯净发布分支（新仓默认 `main`，接管仓复用原 `main`/`master` 并记入 `publish_branch`）只含公开产品树并映射公开远端。
 - `feat/*`、`fix/*`、`refactor/*` 从 `rtree-workflow` 切出；并行期只更新各自的 `.rtree/.state-files/` 详档，由合回 `rtree-workflow` 后的统筹环节同步 `STATE.md`。
-- 严禁将 `rtree-workflow` 合入发布分支或对外 `main`。先用 `rtree publish --dry-run --json` 预演，经用户确认后再用 `rtree publish` 发布；推送必须先征得用户同意并运行 `rtree push <remote>`，永远不要执行 `git push --tags` 或 `--force`。
-- **母库特例（双线推送）**：本仓库为 `rtree-workflow` 母库，`publish_branch` 为 `repo-publish`，通过 `publish_remote_branch: main` 映射到 `origin/main` 供普通用户安装使用，`rtree-workflow` 为全量研发主线供开发者查看研发历史与实践；每次发版均须双线推送：先执行 `rtree publish` + `rtree push origin` 推送纯净 `main`，再执行 `git push origin rtree-workflow` 同步研发主线，仍严禁执行 `git push --tags`。
+- 严禁将 `rtree-workflow` 合入发布分支或对外 `main`。用户审查并明确指示发版后先运行 `rtree publish --dry-run --json` 预演；默认需二次确认后再执行 `rtree publish` 与 `rtree push <remote>`，除非本仓 `.rtree/.manifest.json` 已开启 `publish_auto_push: true` 且预演 0 违规可直推。永远不要执行 `git push --tags` 或 `--force`。
+- **母库特例（双线推送）**：本仓库为 `rtree-workflow` 母库，`publish_branch` 为 `repo-publish`，通过 `publish_remote_branch: main` 映射到 `origin/main` 供普通用户安装使用，`rtree-workflow` 为全量研发主线供开发者查看研发历史与实践；本仓已开启 `publish_auto_push: true`，用户审查完改动并指示发版后，只要 `--dry-run` 0 违规即直接执行双线发布推送：先执行 `rtree publish` + `rtree push origin` 推送纯净 `main`，再执行 `git push origin rtree-workflow` 同步研发主线，仍严禁执行 `git push --tags`。
 - 分支收尾统一使用 `rtree branch close`：合回后用 `--mode merged`；废弃先用 `--mode abandoned --reason "..." --dry-run` 预览，确认后加 `--yes` 执行，并在详档将状态标为 `[-]` 与原因。
 - 保持本地 `pre-push`、`pre-merge-commit` 钩子启用；钩子用于防误操作，真正的边界仍由远端分支与 Tag 保护承担。
 - 运行态缓存只放 `.rtree/.scratch/.tmp/` 或仓库外，并在收尾时清理。

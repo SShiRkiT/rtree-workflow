@@ -31,7 +31,7 @@ Read only what the current task needs. Start from [.rtree/STATE.md](.rtree/STATE
 
 - `rtree-workflow` is the full development trunk tracking the project, this `AGENTS.md`, and `.rtree/`. The publish branch (default `main` on new repos; the existing `main`/`master` on adopted repos, recorded as `publish_branch`) carries only the public product tree and maps to the public remote.
 - Branch short-lived work (`feat/*`, `fix/*`, `refactor/*`) from `rtree-workflow`; update only its own spec under `.rtree/.state-files/` while in flight and let the integration step on `rtree-workflow` sync `STATE.md`.
-- Never merge `rtree-workflow` into the publish branch or the public `main`. Preview with `rtree publish --dry-run --json` and publish only after user approval; push only with user approval via `rtree push <remote>` and never run `git push --tags` or `--force`.
+- Never merge `rtree-workflow` into the publish branch or the public `main`. After the user reviews the work and confirms a release, run `rtree publish --dry-run --json` first; unless this repo's `.rtree/.manifest.json` has `publish_auto_push: true` and the preview reports 0 violations, stop for a second confirmation before `rtree publish` and `rtree push <remote>`. Never run `git push --tags` or `--force`.
 - Close branches with `rtree branch close`: `--mode merged` after merging into `rtree-workflow`, or `--mode abandoned --reason "..." --dry-run` previewed before rerunning with `--yes`. Mark cancelled specs `[-]` with a reason.
 - Keep the local hooks (`pre-push`, `pre-merge-commit`) enabled. They guard against accidents; real enforcement still relies on remote branch and tag protection.
 - Keep runtime scratch under `.rtree/.scratch/.tmp/` or outside the repository and clean it up when done.

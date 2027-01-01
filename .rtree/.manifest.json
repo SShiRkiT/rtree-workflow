@@ -1,6 +1,7 @@
 {
   "template_version": "4.0.0",
   "lang": "zh",
+  "publish_auto_push": true,
   "publish_branch": "repo-publish",
   "publish_remote_branch": "main",
   "publish_policy": {

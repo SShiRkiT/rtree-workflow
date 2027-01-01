@@ -1002,6 +1002,9 @@ def publish_clean_tree(
         remote_branch = publish_remote_branch_name(manifest)
         publish_ref_name = f"refs/heads/{branch}"
         result["publish_branch"] = branch
+        result["publish_auto_push"] = bool(
+            manifest.get("publish_auto_push", False) is True
+        )
         _worktree_check(root, publish_ref_name)
         dirty = sorted({c["path"] for c in worktree_changes(root)})
         result["dirty_files"] = dirty
