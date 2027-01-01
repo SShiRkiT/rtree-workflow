@@ -17,8 +17,8 @@
 </p>
 
 <p>
-  <a href="#multiple-sessions-one-repo">Parallel work</a> &middot;
   <a href="#decisions-that-survive-new-sessions">Decision records</a> &middot;
+  <a href="#multiple-sessions-one-repo">Parallel work</a> &middot;
   <a href="#clean-public-releases">Clean releases</a> &middot;
   <a href="#quick-start">Quick start</a> &middot;
   <a href="#everyday-flow">Everyday flow</a> &middot;
@@ -29,20 +29,20 @@
 
 ---
 
-## Multiple sessions, one repo
-
-Open multiple sessions on the same repo: check one shared status board, read only your own task file, and skip old notes.
-
-<p align="center">
-  <img src="docs/assets/collab-demo-en.gif" alt="Multiple sessions sharing one status board while each reads only its own task file" width="100%">
-</p>
-
 ## Decisions that survive new sessions
 
 Record why you picked A over B, the baseline commit before branching, and when to roll back in ADRs. New sessions check `DECISION.md` before changing direction, and superseded choices are archived instead of deleted.
 
 <p align="center">
   <img src="docs/assets/adr-demo-en.gif" alt="Session 1 records ADR-0001 and a baseline commit, Session 2 checks DECISION.md first, and later supersedes it with ADR-0002 without deleting history" width="100%">
+</p>
+
+## Multiple sessions, one repo
+
+Open multiple sessions on the same repo: check one shared status board, read only your own task file, and skip old notes.
+
+<p align="center">
+  <img src="docs/assets/collab-demo-en.gif" alt="Multiple sessions sharing one status board while each reads only its own task file" width="100%">
 </p>
 
 ## Clean public releases

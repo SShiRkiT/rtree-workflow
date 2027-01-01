@@ -17,8 +17,8 @@
 </p>
 
 <p>
-  <a href="#同一项目多会话并行">多会话并行</a> &middot;
   <a href="#重要决策留痕不翻旧账">决策留痕</a> &middot;
+  <a href="#同一项目多会话并行">多会话并行</a> &middot;
   <a href="#发到公开仓库不留垃圾">干净发布</a> &middot;
   <a href="#快速开始">快速开始</a> &middot;
   <a href="#日常怎么用">日常怎么用</a> &middot;
@@ -29,20 +29,20 @@
 
 ---
 
-## 同一项目多会话并行
-
-同一个项目同时开多个会话：先看同一张进度表分工，各自只读自己那份任务，老记录直接跳过。
-
-<p align="center">
-  <img src="docs/assets/collab-demo-zh.gif" alt="多个会话共用一张进度表，各自只读自己的任务文件" width="100%">
-</p>
-
 ## 重要决策留痕不翻旧账
 
 为什么选 A 不选 B、分岔前基线在哪个提交、满足什么条件才回退，都记进 ADR。新会话改方向前先查 `DECISION.md`，不重复踩坑；真要推翻也只做归档替代，不删历史。
 
 <p align="center">
   <img src="docs/assets/adr-demo-zh.gif" alt="会话 1 写入 ADR-0001 与基线提交，新会话先查 DECISION.md，触发条件后新增 ADR-0002 并归档替代" width="100%">
+</p>
+
+## 同一项目多会话并行
+
+同一个项目同时开多个会话：先看同一张进度表分工，各自只读自己那份任务，老记录直接跳过。
+
+<p align="center">
+  <img src="docs/assets/collab-demo-zh.gif" alt="多个会话共用一张进度表，各自只读自己的任务文件" width="100%">
 </p>
 
 ## 发到公开仓库不留垃圾
